@@ -57,7 +57,10 @@ modded class MissionGameplay
 	{
 		super.OnUpdate(timeslice);
 		if (!m_QuestHud)
+		{
+			Print("[Quest] client part loaded");
 			m_QuestHud = new QuestDialogHud();
+		}
 		m_QuestHud.Update();
 	}
 };

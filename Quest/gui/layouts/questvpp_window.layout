@@ -10,6 +10,17 @@ FrameWidgetClass rootFrame {
  vexactsize 0
  draggable 1
  {
+  PanelWidgetClass Shade {
+   ignorepointer 1
+   color 0.055 0.06 0.068 0.94
+   position 0 0
+   size 1 1
+   hexactpos 0
+   vexactpos 0
+   hexactsize 0
+   vexactsize 0
+   style VPPFillRound
+  }
   PanelWidgetClass Main {
    clipchildren 1
    inheritalpha 0
@@ -21,17 +32,6 @@ FrameWidgetClass rootFrame {
    vexactsize 0
    style VPPPanel
    {
-    PanelWidgetClass Shade {
-     ignorepointer 1
-     color 0.055 0.06 0.068 0.94
-     position 0 0
-     size 1 1
-     hexactpos 0
-     vexactpos 0
-     hexactsize 0
-     vexactsize 0
-     style VPPFillRound
-    }
     PanelWidgetClass Header {
      ignorepointer 0
      color 0.031 0.035 0.039 0.85

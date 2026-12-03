@@ -5,6 +5,10 @@ modded class VPPAdminHud
 	override void DefineButtons()
 	{
 		super.DefineButtons();
+		// VPP shows at most 3 extra buttons and keeps a 64 px margin: with KPK, Psi Zones, Metro and Quests
+		// the last ones did not fit. Up to 10 extra rows, no margin (on 1080p 4 extra rows fit).
+		m_MaxExtraRows = 10;
+		m_SafeScreenMargin = 0;
 		InsertButton("MenuQuestAdmin", "Quests", "set:dayz_gui_vpp image:vpp_icon_players", "Квесты: квестовики, разговоры, задания и награды");
 	}
 };

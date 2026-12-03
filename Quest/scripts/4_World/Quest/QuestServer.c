@@ -57,6 +57,7 @@ class QuestServer
 	{
 		if (s_Instance)
 			return;
+		Print("[Quest] starting the server part...");
 		s_Instance = new QuestServer();
 		s_Instance.Init();
 	}
