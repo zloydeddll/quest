@@ -1,0 +1,383 @@
+// Quest: data, file format and the network helpers shared by the server and the client.
+//
+// $profile:Quest/quests.json   quest givers and quests (the VPP window «Quests» edits it; the file can be edited by hand
+//                              too, with the server stopped)
+// $profile:Quest/players/<Steam64>.json   progress of every player
+
+const int QUEST_RPC = 77177001;
+const int QUEST_MAX_ANSWERS = 8;     // answers in one dialog step (the action menu)
+
+class QuestMsg
+{
+	// server -> client
+	static const int NPCS = 1;          // quest givers (for the «Talk» action near an area)
+	static const int DIALOG = 2;        // a dialog step: name, text, answers
+	static const int DIALOG_CLOSE = 3;
+	static const int ADMIN_DATA = 4;    // everything for the VPP window
+	static const int ADMIN_MSG = 5;     // a status line for the VPP window
+	// client -> server
+	static const int ADMIN_REQUEST = 20;
+	static const int ADMIN_NPC_SAVE = 21;
+	static const int ADMIN_NPC_DELETE = 22;
+	static const int ADMIN_QUEST_SAVE = 23;
+	static const int ADMIN_QUEST_DELETE = 24;
+};
+
+class QuestNpcKind
+{
+	static const int SURVIVOR = 0;      // a standing character
+	static const int AREA = 1;          // just a place: «Talk» appears inside the radius
+};
+
+// A quest giver.
+class QuestNpc
+{
+	int Id;
+	string Name = "Квестовик";
+	int Kind;                            // QuestNpcKind
+	string ClassName = "SurvivorM_Mirek";
+	string Gear = "";                    // clothes and items on him, comma separated class names
+	vector Pos;
+	float Yaw;                           // where he looks, degrees (0 = north, 90 = east)
+	float Height;                        // metres added to the height of Pos
+	float Scale = 1;                     // size
+	float Radius = 3;                    // AREA: the area; SURVIVOR: how close one must come to talk
+	string Greeting = "Здравствуй, сталкер. Чего хотел?";
+	ref array<string> Talk = new array<string>();   // free talk: "question of the player | answer of the quest giver"
+};
+
+class QuestObjType
+{
+	static const int ITEM = 0;    // item ClassName Count [take]   - have so many in the inventory / hands
+	static const int VISIT = 1;   // visit X Z Radius Name...      - come to a place
+	static const int KILL = 2;    // kill ClassName Count          - kill after taking the quest (ZombieBase, AnimalBase, SurvivorBase...)
+	static const int TALK = 3;    // talk NpcId                    - talk to another quest giver
+};
+
+// one condition of a quest, parsed from a line of QuestDef.Objectives
+class QuestObjective
+{
+	int Type = -1;
+	string Cls;
+	int Need = 1;
+	bool Take;
+	vector Pos;
+	float Radius = 30;
+	string Name;
+	int NpcId;
+
+	static QuestObjective Parse(string line)
+	{
+		array<string> w = QuestUtil.Words(line);
+		if (w.Count() == 0)
+			return null;
+		QuestObjective o = new QuestObjective();
+		string kind = w[0];
+		kind.ToLower();
+		if (kind == "item" && w.Count() >= 2)
+		{
+			o.Type = QuestObjType.ITEM;
+			o.Cls = w[1];
+			if (w.Count() >= 3)
+				o.Need = Math.Max(1, w[2].ToInt());
+			if (w.Count() >= 4)
+			{
+				string take = w[3];
+				take.ToLower();
+				o.Take = take == "take" || take == "забрать";
+			}
+			return o;
+		}
+		if (kind == "visit" && w.Count() >= 3)
+		{
+			o.Type = QuestObjType.VISIT;
+			o.Pos = Vector(w[1].ToFloat(), 0, w[2].ToFloat());
+			if (w.Count() >= 4)
+				o.Radius = Math.Max(5, w[3].ToFloat());
+			o.Name = QuestUtil.Rest(w, 4);
+			if (o.Name == "")
+				o.Name = "точка " + Math.Round(o.Pos[0]) + ", " + Math.Round(o.Pos[2]);
+			return o;
+		}
+		if (kind == "kill" && w.Count() >= 2)
+		{
+			o.Type = QuestObjType.KILL;
+			o.Cls = w[1];
+			if (w.Count() >= 3)
+				o.Need = Math.Max(1, w[2].ToInt());
+			return o;
+		}
+		if (kind == "talk" && w.Count() >= 2)
+		{
+			o.Type = QuestObjType.TALK;
+			o.NpcId = w[1].ToInt();
+			return o;
+		}
+		return null;
+	}
+};
+
+class QuestRewardType
+{
+	static const int ITEM = 0;    // item ClassName Count
+	static const int INFO = 1;    // info text...
+};
+
+class QuestReward
+{
+	int Type = -1;
+	string Cls;
+	int Count = 1;
+	string Text;
+
+	static QuestReward Parse(string line)
+	{
+		array<string> w = QuestUtil.Words(line);
+		if (w.Count() < 2)
+			return null;
+		QuestReward r = new QuestReward();
+		string kind = w[0];
+		kind.ToLower();
+		if (kind == "item")
+		{
+			r.Type = QuestRewardType.ITEM;
+			r.Cls = w[1];
+			if (w.Count() >= 3)
+				r.Count = Math.Max(1, w[2].ToInt());
+			return r;
+		}
+		if (kind == "info")
+		{
+			r.Type = QuestRewardType.INFO;
+			r.Text = QuestUtil.Rest(w, 1);
+			return r;
+		}
+		return null;
+	}
+};
+
+// A quest.
+class QuestDef
+{
+	int Id;
+	int NpcId;                           // who gives it and takes it back
+	string Title = "Новое задание";
+	string Ask = "Есть для меня работа?";               // what the player says to ask for it
+	string Offer = "Есть одно дело.";                    // the quest giver explains the job
+	string Accept = "Договорились. Жду.";                // ... when the player takes it
+	string Progress = "Ещё не всё сделано, возвращайся, когда закончишь.";
+	string Done = "Отлично, держи награду.";
+	int Requires;                        // a quest that must be done first (0 = none): chains
+	bool Repeatable;
+	ref array<string> Objectives = new array<string>();
+	ref array<string> Rewards = new array<string>();
+};
+
+class QuestDB
+{
+	int Version = 1;
+	int NextNpcId = 1;
+	int NextQuestId = 1;
+	ref array<ref QuestNpc> Npcs = new array<ref QuestNpc>();
+	ref array<ref QuestDef> Quests = new array<ref QuestDef>();
+};
+
+// progress of one taken quest
+class QuestActive
+{
+	int QuestId;
+	ref array<int> Count = new array<int>();   // per objective
+	bool Ready;                                  // all conditions met (the player was told)
+};
+
+class QuestPlayer
+{
+	int Version = 1;
+	ref array<ref QuestActive> Active = new array<ref QuestActive>();
+	ref array<int> Done = new array<int>();      // finished quests (a repeatable one is in it once)
+};
+
+class QuestUtil
+{
+	// words split by spaces / tabs, empty ones dropped
+	static array<string> Words(string line)
+	{
+		line.Replace("\t", " ");
+		array<string> raw = new array<string>();
+		line.Split(" ", raw);
+		array<string> words = new array<string>();
+		foreach (string w : raw)
+		{
+			w.TrimInPlace();
+			if (w != "")
+				words.Insert(w);
+		}
+		return words;
+	}
+
+	static string Rest(array<string> words, int from)
+	{
+		string s = "";
+		for (int i = from; i < words.Count(); i++)
+		{
+			if (s != "")
+				s += " ";
+			s += words[i];
+		}
+		return s;
+	}
+
+	// "question | answer"
+	static void SplitTalk(string line, out string question, out string answer)
+	{
+		int bar = line.IndexOf("|");
+		if (bar < 0)
+		{
+			question = line.Trim();
+			answer = "";
+			return;
+		}
+		question = line.Substring(0, bar);
+		question.TrimInPlace();
+		answer = line.Substring(bar + 1, line.Length() - bar - 1);
+		answer.TrimInPlace();
+	}
+
+	// "a, b; c" -> [a, b, c]
+	static array<string> List(string text)
+	{
+		text.Replace(";", ",");
+		array<string> raw = new array<string>();
+		text.Split(",", raw);
+		array<string> list = new array<string>();
+		foreach (string item : raw)
+		{
+			item.TrimInPlace();
+			if (item != "")
+				list.Insert(item);
+		}
+		return list;
+	}
+
+	static string ReadFile(string path)
+	{
+		string all = "";
+		FileHandle file = OpenFile(path, FileMode.READ);
+		if (!file)
+			return all;
+		string line;
+		while (FGets(file, line) >= 0)
+			all += line + "\n";
+		CloseFile(file);
+		return all;
+	}
+
+	// ---------------------------------------------------------------- network (field by field: no long strings)
+
+	// DayZ breaks long strings in an RPC: a text goes as pieces of ~300 bytes, each cut right after an ASCII
+	// separator, so a cut never lands inside a Cyrillic letter (2 bytes in UTF-8)
+	static array<string> Chunks(string text, int size = 300)
+	{
+		array<string> parts = new array<string>();
+		int len = text.Length();
+		int start = 0;
+		array<string> seps = {" ", ",", ".", "\n", "|"};
+		while (start < len)
+		{
+			int cut = start + size;
+			if (cut >= len)
+			{
+				cut = len;
+			}
+			else
+			{
+				int best = -1;
+				foreach (string sep : seps)
+				{
+					int at = text.IndexOfFrom(cut, sep);
+					if (at >= 0 && (best < 0 || at < best))
+						best = at;
+				}
+				if (best < 0)
+					cut = len;
+				else
+					cut = best + 1;
+			}
+			parts.Insert(text.Substring(start, cut - start));
+			start = cut;
+		}
+		return parts;
+	}
+
+	static void WriteText(ParamsWriteContext ctx, string text)
+	{
+		ctx.Write(Chunks(text));
+	}
+
+	static bool ReadText(ParamsReadContext ctx, out string text)
+	{
+		array<string> parts = new array<string>();
+		if (!ctx.Read(parts))
+			return false;
+		text = "";
+		foreach (string part : parts)
+			text += part;
+		return true;
+	}
+
+	static void WriteNpc(ParamsWriteContext ctx, QuestNpc n)
+	{
+		ctx.Write(n.Id);
+		ctx.Write(n.Name);
+		ctx.Write(n.Kind);
+		ctx.Write(n.ClassName);
+		ctx.Write(n.Gear);
+		ctx.Write(n.Pos);
+		ctx.Write(n.Yaw);
+		ctx.Write(n.Height);
+		ctx.Write(n.Scale);
+		ctx.Write(n.Radius);
+		WriteText(ctx, n.Greeting);
+		ctx.Write(n.Talk);
+	}
+
+	static QuestNpc ReadNpc(ParamsReadContext ctx)
+	{
+		QuestNpc n = new QuestNpc();
+		if (!ctx.Read(n.Id) || !ctx.Read(n.Name) || !ctx.Read(n.Kind) || !ctx.Read(n.ClassName) || !ctx.Read(n.Gear))
+			return null;
+		if (!ctx.Read(n.Pos) || !ctx.Read(n.Yaw) || !ctx.Read(n.Height) || !ctx.Read(n.Scale) || !ctx.Read(n.Radius))
+			return null;
+		if (!ReadText(ctx, n.Greeting) || !ctx.Read(n.Talk))
+			return null;
+		return n;
+	}
+
+	static void WriteQuest(ParamsWriteContext ctx, QuestDef q)
+	{
+		ctx.Write(q.Id);
+		ctx.Write(q.NpcId);
+		ctx.Write(q.Title);
+		ctx.Write(q.Ask);
+		WriteText(ctx, q.Offer);
+		WriteText(ctx, q.Accept);
+		WriteText(ctx, q.Progress);
+		WriteText(ctx, q.Done);
+		ctx.Write(q.Requires);
+		ctx.Write(q.Repeatable);
+		ctx.Write(q.Objectives);
+		ctx.Write(q.Rewards);
+	}
+
+	static QuestDef ReadQuest(ParamsReadContext ctx)
+	{
+		QuestDef q = new QuestDef();
+		if (!ctx.Read(q.Id) || !ctx.Read(q.NpcId) || !ctx.Read(q.Title) || !ctx.Read(q.Ask) || !ReadText(ctx, q.Offer))
+			return null;
+		if (!ReadText(ctx, q.Accept) || !ReadText(ctx, q.Progress) || !ReadText(ctx, q.Done) || !ctx.Read(q.Requires) || !ctx.Read(q.Repeatable))
+			return null;
+		if (!ctx.Read(q.Objectives) || !ctx.Read(q.Rewards))
+			return null;
+		return q;
+	}
+};
