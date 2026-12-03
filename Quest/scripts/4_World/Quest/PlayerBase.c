@@ -65,7 +65,17 @@ modded class PlayerBase
 };
 
 // zombies and animals killed by a player: «kill» conditions
-modded class DayZCreatureAI
+modded class ZombieBase
+{
+	override void EEKilled(Object killer)
+	{
+		super.EEKilled(killer);
+		if (GetGame().IsServer() && QuestServer.Get())
+			QuestServer.Get().OnKill(killer, this);
+	}
+};
+
+modded class AnimalBase
 {
 	override void EEKilled(Object killer)
 	{
