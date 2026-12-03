@@ -21,6 +21,7 @@ class QuestClient
 	static string s_Text;
 	static ref array<string> s_Answers = new array<string>();
 	static int s_Version;
+	static int s_ClosedAt = -100000;     // game time of the last close: F still held must not start «Talk» again
 
 	// the VPP window
 	static ref array<ref QuestNpc> s_AdminNpcs = new array<ref QuestNpc>();
@@ -110,6 +111,8 @@ class QuestClient
 
 	static void Close()
 	{
+		if (s_Open && GetGame())
+			s_ClosedAt = GetGame().GetTime();
 		s_Open = false;
 		s_Answers.Clear();
 		s_Version++;
@@ -119,6 +122,8 @@ class QuestClient
 	static bool CanTalk(PlayerBase player, ActionTarget target)
 	{
 		if (!player || s_Open)
+			return false;
+		if (GetGame().GetTime() - s_ClosedAt < 1200)
 			return false;
 		if (target)
 		{
