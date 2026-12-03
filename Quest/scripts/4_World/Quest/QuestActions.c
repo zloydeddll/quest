@@ -57,6 +57,11 @@ class ActionQuestAnswer : ActionInteractBase
 		m_ConditionTarget = new CCTNone();
 	}
 
+	int GetIndex()
+	{
+		return m_Index;
+	}
+
 	override string GetText()
 	{
 		string text = QuestClient.AnswerText(m_Index);

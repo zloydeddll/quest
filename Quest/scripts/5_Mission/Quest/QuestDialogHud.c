@@ -1,4 +1,5 @@
-// The words of the quest giver: a panel left of the action menu (the answers are the actions of the menu).
+// The words of the quest giver: a panel in the middle, the answers listed under the text (they are the actions
+// of the action menu: wheel + F; the vanilla action list is hidden while the panel is shown, see below).
 // The text is typed letter by letter and the panel grows with it. Turned away: hidden (the answers too);
 // further than the talk radius + 0.5 m: the dialog closes ("Talk" starts it again).
 class QuestDialogHud
@@ -6,15 +7,17 @@ class QuestDialogHud
 	protected static const float CHARS_PER_SEC = 55;
 	protected static const int CHARS_PER_LINE = 66;    // ~560 px of text at size 15
 	protected static const int LINE_PX = 20;
-	protected static const int WIDTH = 600;
+	protected static const int WIDTH = 620;
 	protected static const int MIN_H = 96;
-	protected static const int MAX_H = 400;
+	protected static const int MAX_H = 480;
 	protected static const float FACE_DEG = 70;         // turned further away than this: hidden
 
 	protected Widget m_Root;
 	protected TextWidget m_Name;
 	protected MultilineTextWidget m_Text;
 	protected TextWidget m_Hint;
+	protected MultilineTextWidget m_Answers;
+	protected string m_AnswersShown = "-";
 	protected int m_Version = -1;
 	protected float m_Typed;              // letters shown
 	protected int m_TotalLetters;
@@ -34,8 +37,9 @@ class QuestDialogHud
 		m_Name = TextWidget.Cast(m_Root.FindAnyWidget("Name"));
 		m_Text = MultilineTextWidget.Cast(m_Root.FindAnyWidget("Text"));
 		m_Hint = TextWidget.Cast(m_Root.FindAnyWidget("Hint"));
+		m_Answers = MultilineTextWidget.Cast(m_Root.FindAnyWidget("Answers"));
 		if (m_Hint)
-			m_Hint.SetText("Ответ: колесо мыши, выбрать: F");
+			m_Hint.SetText("Колесо мыши: выбрать ответ, F: ответить");
 		m_Root.Show(false);
 	}
 
@@ -147,18 +151,71 @@ class QuestDialogHud
 		if (m_Typed < m_TotalLetters)
 			m_Typed = Math.Min(m_TotalLetters, m_Typed + CHARS_PER_SEC * timeslice);
 		int shown = m_Typed;
-		if (shown == m_LastShown)
+		string answers = "";
+		if (shown >= m_TotalLetters)
+			answers = AnswersText(player);
+		if (shown == m_LastShown && answers == m_AnswersShown)
 			return;
 		m_LastShown = shown;
+		m_AnswersShown = answers;
+
 		string part = QuestClient.s_Text.SubstringUtf8(0, shown);
 		int textH = Lines(part) * LINE_PX + 4;
-		int height = Math.Clamp(42 + textH + 30, MIN_H, MAX_H);
+		int answersH = 0;
+		if (answers != "")
+			answersH = QuestClient.s_Answers.Count() * LINE_PX + 10;
+		int height = Math.Clamp(42 + textH + answersH + 30, MIN_H, MAX_H);
 		m_Root.SetSize(WIDTH, height);
 		if (m_Text)
 		{
-			m_Text.SetSize(WIDTH - 40, height - 72);
+			m_Text.SetSize(WIDTH - 40, textH);
 			m_Text.SetText(part);
 		}
+		if (m_Answers)
+		{
+			m_Answers.SetPos(20, 42 + textH + 6);
+			m_Answers.SetSize(WIDTH - 40, Math.Max(answersH, 4));
+			m_Answers.SetText(answers);
+		}
+	}
+
+	// the answers, the one the action menu has selected marked
+	protected string AnswersText(PlayerBase player)
+	{
+		int selected = -1;
+		ActionManagerClient am = ActionManagerClient.Cast(player.GetActionManager());
+		if (am)
+		{
+			ActionQuestAnswer current = ActionQuestAnswer.Cast(am.GetPossibleAction(InteractActionInput));
+			if (current)
+				selected = current.GetIndex();
+		}
+		string text = "";
+		for (int i = 0; i < QuestClient.s_Answers.Count(); i++)
+		{
+			if (i > 0)
+				text += "\n";
+			if (i == selected)
+				text += "»  " + QuestClient.s_Answers[i];
+			else
+				text += "     " + QuestClient.s_Answers[i];
+		}
+		return text;
+	}
+};
+
+// the vanilla action list near the crosshair is hidden while the dialog panel shows the answers
+modded class ItemActionsWidget
+{
+	override protected void Update()
+	{
+		if (QuestClient.s_Open && QuestClient.s_Visible)
+		{
+			if (m_Root)
+				m_Root.Show(false);
+			return;
+		}
+		super.Update();
 	}
 };
 

@@ -1,8 +1,8 @@
 FrameWidgetClass QuestDialog {
  visible 0
  ignorepointer 1
- position -210 120
- size 600 120
+ position 0 120
+ size 620 140
  halign center_ref
  valign bottom_ref
  hexactpos 1
@@ -37,7 +37,7 @@ FrameWidgetClass QuestDialog {
    ignorepointer 1
    color 0.91 0.64 0.24 1
    position 20 10
-   size 560 26
+   size 580 26
    hexactpos 1
    vexactpos 1
    hexactsize 1
@@ -52,7 +52,7 @@ FrameWidgetClass QuestDialog {
    ignorepointer 1
    color 0.9 0.91 0.93 1
    position 20 42
-   size 560 40
+   size 580 40
    hexactpos 1
    vexactpos 1
    hexactsize 1
@@ -63,11 +63,26 @@ FrameWidgetClass QuestDialog {
    "exact text size" 15
    wrap 1
   }
+  MultilineTextWidgetClass Answers {
+   ignorepointer 1
+   color 0.78 0.8 0.84 1
+   position 20 80
+   size 580 40
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   text ""
+   font "gui/fonts/sdf_MetronLight24"
+   "exact text" 1
+   "exact text size" 15
+   wrap 0
+  }
   TextWidgetClass Hint {
    ignorepointer 1
    color 0.6 0.62 0.66 1
    position 20 6
-   size 560 20
+   size 580 20
    valign bottom_ref
    hexactpos 1
    vexactpos 1
