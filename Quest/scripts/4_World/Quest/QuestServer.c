@@ -1116,6 +1116,14 @@ class QuestServer
 	{
 		if (!p || !sender)
 			return;
+		// not an admin command: the player picked an answer in the dialog panel
+		if (op == QuestMsg.TALK_ANSWER)
+		{
+			int answerIndex;
+			if (ctx.Read(answerIndex))
+				OnAnswer(p, answerIndex);
+			return;
+		}
 		if (!IsAdmin(sender))
 		{
 			AdminMsg(p, "Нет права " + PERM_ADMIN + " (VPP → Permission Editor)");

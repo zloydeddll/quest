@@ -1,5 +1,5 @@
-// The words of the quest giver: a panel in the middle, the answers listed under the text (they are the actions
-// of the action menu: wheel + F; the vanilla action list is hidden while the panel is shown, see below).
+// The words of the quest giver: a panel in the middle, the answers listed under the text. The answers are picked
+// here: mouse wheel (the inputs of the action menu) and F; the vanilla action list is hidden meanwhile.
 // The text is typed letter by letter and the panel grows with it. Turned away: hidden (the answers too);
 // further than the talk radius + 0.5 m: the dialog closes ("Talk" starts it again).
 class QuestDialogHud
@@ -18,6 +18,7 @@ class QuestDialogHud
 	protected TextWidget m_Hint;
 	protected MultilineTextWidget m_Answers;
 	protected string m_AnswersShown = "-";
+	protected int m_Sel;                  // the marked answer
 	protected int m_Version = -1;
 	protected float m_Typed;              // letters shown
 	protected int m_TotalLetters;
@@ -130,6 +131,7 @@ class QuestDialogHud
 			m_Typed = 0;
 			m_LastShown = -1;
 			m_TotalLetters = QuestClient.s_Text.LengthUtf8();
+			m_Sel = 0;
 			if (m_Name)
 				m_Name.SetText(QuestClient.s_Name);
 			if (QuestClient.s_Open && player)
@@ -153,7 +155,10 @@ class QuestDialogHud
 		int shown = m_Typed;
 		string answers = "";
 		if (shown >= m_TotalLetters)
+		{
+			HandleInput();
 			answers = AnswersText(player);
+		}
 		if (shown == m_LastShown && answers == m_AnswersShown)
 			return;
 		m_LastShown = shown;
@@ -179,23 +184,33 @@ class QuestDialogHud
 		}
 	}
 
-	// the answers, the one the action menu has selected marked
+	// wheel moves the mark, F answers (the vanilla actions of the quest giver are gone, see CCTMan in 4_World)
+	protected void HandleInput()
+	{
+		int count = QuestClient.s_Answers.Count();
+		if (count == 0)
+			return;
+		UAInput next = GetUApi().GetInputByID(UANextAction);
+		UAInput prev = GetUApi().GetInputByID(UAPrevAction);
+		UAInput use = GetUApi().GetInputByName("UAAction");
+		if (next && next.LocalPress())
+			m_Sel = (m_Sel + 1) % count;
+		if (prev && prev.LocalPress())
+			m_Sel = (m_Sel + count - 1) % count;
+		if (m_Sel >= count)
+			m_Sel = 0;
+		if (use && use.LocalPress())
+			QuestClient.SendAnswer(m_Sel);
+	}
+
 	protected string AnswersText(PlayerBase player)
 	{
-		int selected = -1;
-		ActionManagerClient am = ActionManagerClient.Cast(player.GetActionManager());
-		if (am)
-		{
-			ActionQuestAnswer current = ActionQuestAnswer.Cast(am.GetPossibleAction(InteractActionInput));
-			if (current)
-				selected = current.GetIndex();
-		}
 		string text = "";
 		for (int i = 0; i < QuestClient.s_Answers.Count(); i++)
 		{
 			if (i > 0)
 				text += "\n";
-			if (i == selected)
+			if (i == m_Sel)
 				text += "»  " + QuestClient.s_Answers[i];
 			else
 				text += "     " + QuestClient.s_Answers[i];

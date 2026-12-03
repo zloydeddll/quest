@@ -16,6 +16,7 @@ class QuestMsg
 	static const int ADMIN_DATA = 4;    // everything for the VPP window
 	static const int ADMIN_MSG = 5;     // a status line for the VPP window
 	// client -> server
+	static const int TALK_ANSWER = 10;  // the answer picked in the dialog panel (index)
 	static const int ADMIN_REQUEST = 20;
 	static const int ADMIN_NPC_SAVE = 21;
 	static const int ADMIN_NPC_DELETE = 22;

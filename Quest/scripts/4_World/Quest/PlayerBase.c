@@ -23,15 +23,8 @@ modded class PlayerBase
 	override void SetActions(out TInputActionMap InputActionMap)
 	{
 		super.SetActions(InputActionMap);
+		// only «Talk»: the answers are picked in the dialog panel itself (mouse wheel, F)
 		AddAction(ActionQuestTalk, InputActionMap);
-		AddAction(ActionQuestAnswer0, InputActionMap);
-		AddAction(ActionQuestAnswer1, InputActionMap);
-		AddAction(ActionQuestAnswer2, InputActionMap);
-		AddAction(ActionQuestAnswer3, InputActionMap);
-		AddAction(ActionQuestAnswer4, InputActionMap);
-		AddAction(ActionQuestAnswer5, InputActionMap);
-		AddAction(ActionQuestAnswer6, InputActionMap);
-		AddAction(ActionQuestAnswer7, InputActionMap);
 	}
 
 	override void EEKilled(Object killer)
@@ -61,6 +54,19 @@ modded class PlayerBase
 		{
 			QuestClient.OnRPC(op, ctx);
 		}
+	}
+};
+
+// no vanilla actions on a quest giver (feed, give a drink, check the pulse, bandage, restrain...): they all
+// use the «target is a man» condition. «Talk» has no target condition and stays.
+modded class CCTMan
+{
+	override bool Can(PlayerBase player, Object target)
+	{
+		PlayerBase body = PlayerBase.Cast(target);
+		if (body && body.Quest_GetNpcId() > 0)
+			return false;
+		return super.Can(player, target);
 	}
 };
 

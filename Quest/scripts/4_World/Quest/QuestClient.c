@@ -168,6 +168,16 @@ class QuestClient
 			rpc.Send(p, QUEST_RPC, true, null);
 	}
 
+	static void SendAnswer(int index)
+	{
+		if (!HasAnswer(index))
+			return;
+		ScriptRPC rpc = new ScriptRPC();
+		rpc.Write(QuestMsg.TALK_ANSWER);
+		rpc.Write(index);
+		Send(rpc);
+	}
+
 	static void AdminRequest()
 	{
 		ScriptRPC rpc = new ScriptRPC();
