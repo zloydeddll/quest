@@ -61,11 +61,14 @@ modded class PlayerBase
 // use the «target is a man» condition. «Talk» has no target condition and stays.
 modded class CCTMan
 {
-	override bool Can(PlayerBase player, Object target)
+	override bool Can(PlayerBase player, ActionTarget target)
 	{
-		PlayerBase body = PlayerBase.Cast(target);
-		if (body && body.Quest_GetNpcId() > 0)
-			return false;
+		if (target)
+		{
+			PlayerBase body = PlayerBase.Cast(target.GetObject());
+			if (body && body.Quest_GetNpcId() > 0)
+				return false;
+		}
 		return super.Can(player, target);
 	}
 };
