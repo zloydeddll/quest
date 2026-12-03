@@ -145,8 +145,8 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		Widget b = GetGame().GetWorkspace().CreateWidgets(DIR + "questvpp_box.layout", m_Content);
 		if (!b)
 			return;
-		b.SetPos(x - 0.004, y - 0.006);
-		b.SetSize(w + 0.008, h + 0.012);
+		b.SetPos(x - 0.002, y - 0.003);
+		b.SetSize(w + 0.004, h + 0.006);
 		if (tab >= 0)
 			TabWidgets(tab).Insert(b);
 	}
@@ -175,7 +175,6 @@ class MenuQuestAdmin extends AdminHudSubMenu
 
 	protected MultilineTextWidget MkText(int tab, string text, float x, float y, float w, float h)
 	{
-		Box(tab, x, y, w, h);
 		MultilineTextWidget t = MultilineTextWidget.Cast(Make(tab, "questvpp_mtext.layout", x, y, w, h));
 		if (t)
 			t.SetText(text);
@@ -197,7 +196,6 @@ class MenuQuestAdmin extends AdminHudSubMenu
 	// the lists live in questvpp_window.layout itself
 	protected TextListboxWidget MkList(int tab, string name, float x, float y, float w, float h)
 	{
-		Box(tab, x, y, w, h);
 		if (!m_Content)
 			return null;
 		TextListboxWidget list = TextListboxWidget.Cast(m_Content.FindAnyWidget(name));

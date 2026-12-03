@@ -15,6 +15,7 @@ class QuestClient
 
 	// the open dialog (the answers are the actions ActionQuestAnswer0..7)
 	static bool s_Open;
+	static bool s_Visible;               // the panel is shown (looking at the quest giver): the answers appear only then
 	static int s_NpcId;
 	static string s_Name;
 	static string s_Text;
@@ -130,7 +131,7 @@ class QuestClient
 					if (looked.Id == body.Quest_GetNpcId())
 						r = Math.Max(looked.Radius, 2.5);
 				}
-				return vector.Distance(player.GetPosition(), body.GetPosition()) <= r + 1.0;
+				return vector.Distance(player.GetPosition(), body.GetPosition()) <= r;
 			}
 		}
 		vector me = player.GetPosition();
@@ -155,7 +156,7 @@ class QuestClient
 
 	static bool HasAnswer(int index)
 	{
-		return s_Open && index >= 0 && index < s_Answers.Count();
+		return s_Open && s_Visible && index >= 0 && index < s_Answers.Count();
 	}
 
 	// ---------------------------------------------------------------- the VPP window

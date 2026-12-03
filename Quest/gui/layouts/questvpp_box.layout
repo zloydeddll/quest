@@ -1,57 +1,11 @@
-FrameWidgetClass QuestVppBox {
+PanelWidgetClass QuestVppBox {
  ignorepointer 1
+ color 0.42 0.45 0.5 0.9
  position 0 0
  size 1 1
  hexactpos 0
  vexactpos 0
  hexactsize 0
  vexactsize 0
- {
-  PanelWidgetClass Top {
-   ignorepointer 1
-   color 0.45 0.48 0.53 0.9
-   position 0 0
-   size 1 1
-   hexactpos 0
-   vexactpos 0
-   hexactsize 0
-   vexactsize 1
-   style VPPFillRound
-  }
-  PanelWidgetClass Bottom {
-   ignorepointer 1
-   color 0.45 0.48 0.53 0.9
-   position 0 0
-   size 1 1
-   valign bottom_ref
-   hexactpos 0
-   vexactpos 0
-   hexactsize 0
-   vexactsize 1
-   style VPPFillRound
-  }
-  PanelWidgetClass Left {
-   ignorepointer 1
-   color 0.45 0.48 0.53 0.9
-   position 0 0
-   size 1 1
-   hexactpos 0
-   vexactpos 0
-   hexactsize 1
-   vexactsize 0
-   style VPPFillRound
-  }
-  PanelWidgetClass Right {
-   ignorepointer 1
-   color 0.45 0.48 0.53 0.9
-   position 0 0
-   size 1 1
-   halign right_ref
-   hexactpos 0
-   vexactpos 0
-   hexactsize 1
-   vexactsize 0
-   style VPPFillRound
-  }
- }
+ style VPPFillRound
 }

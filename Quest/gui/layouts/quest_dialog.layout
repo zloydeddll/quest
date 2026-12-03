@@ -1,14 +1,14 @@
 FrameWidgetClass QuestDialog {
  visible 0
  ignorepointer 1
- position 0 0.2
- size 0.38 0.2
+ position -210 120
+ size 600 120
  halign center_ref
  valign bottom_ref
- hexactpos 0
- vexactpos 0
- hexactsize 0
- vexactsize 0
+ hexactpos 1
+ vexactpos 1
+ hexactsize 1
+ vexactsize 1
  priority 900
  {
   PanelWidgetClass Back {
@@ -28,7 +28,7 @@ FrameWidgetClass QuestDialog {
    position 0 0
    size 1 2
    hexactpos 0
-   vexactpos 0
+   vexactpos 1
    hexactsize 0
    vexactsize 1
    style VPPFillRound
@@ -36,12 +36,12 @@ FrameWidgetClass QuestDialog {
   TextWidgetClass Name {
    ignorepointer 1
    color 0.91 0.64 0.24 1
-   position 0.03 0.06
-   size 0.94 0.18
-   hexactpos 0
-   vexactpos 0
-   hexactsize 0
-   vexactsize 0
+   position 20 10
+   size 560 26
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
    text ""
    font "gui/fonts/sdf_MetronBook24"
    "exact text" 1
@@ -51,12 +51,12 @@ FrameWidgetClass QuestDialog {
   MultilineTextWidgetClass Text {
    ignorepointer 1
    color 0.9 0.91 0.93 1
-   position 0.03 0.27
-   size 0.94 0.58
-   hexactpos 0
-   vexactpos 0
-   hexactsize 0
-   vexactsize 0
+   position 20 42
+   size 560 40
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
    text ""
    font "gui/fonts/sdf_MetronLight24"
    "exact text" 1
@@ -66,12 +66,13 @@ FrameWidgetClass QuestDialog {
   TextWidgetClass Hint {
    ignorepointer 1
    color 0.6 0.62 0.66 1
-   position 0.03 0.86
-   size 0.94 0.12
-   hexactpos 0
-   vexactpos 0
-   hexactsize 0
-   vexactsize 0
+   position 20 6
+   size 560 20
+   valign bottom_ref
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
    text ""
    font "gui/fonts/sdf_MetronLight24"
    "exact text" 1

@@ -24,7 +24,7 @@ class ActionQuestTalk : ActionInteractBase
 			Object obj = null;
 			if (target)
 				obj = target.GetObject();
-			return server && !server.IsTalking(player) && server.FindTalkNpc(player, obj) != null;
+			return server && server.FindTalkNpc(player, obj) != null;
 		}
 		return QuestClient.CanTalk(player, target);
 	}
