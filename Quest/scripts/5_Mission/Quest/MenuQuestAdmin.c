@@ -473,8 +473,11 @@ class MenuQuestAdmin extends AdminHudSubMenu
 
 	protected void SetText(ButtonWidget b, string text)
 	{
-		if (b)
-			b.SetText(text);
+		if (!b)
+			return;
+		TextWidget t = TextWidget.Cast(b.FindAnyWidget("Label"));
+		if (t)
+			t.SetText(text);
 	}
 
 	protected void SetEdit(EditBoxWidget e, string text)
