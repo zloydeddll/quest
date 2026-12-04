@@ -150,6 +150,12 @@ class QuestServer
 					data.Active = new array<ref QuestActive>();
 				if (!data.Done)
 					data.Done = new array<int>();
+				// quests deleted while the player was away
+				for (int ai = data.Active.Count() - 1; ai >= 0; ai--)
+				{
+					if (!FindQuest(data.Active[ai].QuestId))
+						data.Active.Remove(ai);
+				}
 			}
 			else
 			{
@@ -233,6 +239,9 @@ class QuestServer
 
 	protected bool Available(QuestPlayer data, QuestDef q)
 	{
+		// a quest still being filled in (no conditions or no question of the player) is not offered
+		if (q.Objectives.Count() == 0 || q.Ask.Trim() == "")
+			return false;
 		if (FindActive(data, q.Id))
 			return false;
 		if (!q.Repeatable && data.Done.Find(q.Id) >= 0)
@@ -1245,8 +1254,26 @@ class QuestServer
 					m_DB.Quests.Remove(qd);
 			}
 			SaveDB();
+			// players who took it lose it: loaded players now, the rest when their file is loaded (Data)
+			foreach (string holder, QuestPlayer holderData : m_Players)
+			{
+				for (int ai = holderData.Active.Count() - 1; ai >= 0; ai--)
+				{
+					if (holderData.Active[ai].QuestId == delQuest)
+					{
+						holderData.Active.Remove(ai);
+						MarkDirty(holder);
+					}
+				}
+			}
+			string kpkNote = "";
+			#ifdef KPK
+			KPK_Server kpkDel = KPK_Server.Get();
+			if (kpkDel)
+				kpkNote = ", убрано из КПК у игроков: " + kpkDel.RemoveTaskEverywhere("quest_" + delQuest);
+			#endif
 			SendAdminData(p);
-			AdminMsg(p, "Задание #" + delQuest + " удалено (у игроков, кто его взял, оно останется в КПК)");
+			AdminMsg(p, "Задание #" + delQuest + " удалено" + kpkNote);
 			return;
 		}
 	}

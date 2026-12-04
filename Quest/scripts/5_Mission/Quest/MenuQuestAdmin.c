@@ -99,6 +99,18 @@ class MenuQuestAdmin extends AdminHudSubMenu
 	protected ButtonWidget m_BtnItemInHands;
 	protected MultilineTextWidget m_QuestHelp;
 
+	// text fields that keep long text inside the box (QuestTextBox)
+	protected ref array<ref QuestTextBox> m_Boxes = new array<ref QuestTextBox>();
+
+	// moving the selected quest giver by sliders, up to 5 m on each axis (applied when the mouse is released)
+	protected static const float SLIDE_MAX = 5.0;
+	protected ref array<Widget> m_SlideTracks = new array<Widget>();
+	protected ref array<Widget> m_SlideKnobs = new array<Widget>();
+	protected ref array<TextWidget> m_SlideLabels = new array<TextWidget>();
+	protected float m_SlideOff[3];
+	protected int m_DragAxis = -1;
+	protected bool m_MouseWasDown;
+
 	override void OnCreate(Widget RootW)
 	{
 		super.OnCreate(RootW);
@@ -186,6 +198,168 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		return EditBoxWidget.Cast(Make(tab, "questvpp_edit.layout", x, y, w, h));
 	}
 
+	// a field for long text: the text is broken into lines inside the box, the wheel scrolls it
+	protected EditBoxWidget MkLongEdit(int tab, float x, float y, float w, float h)
+	{
+		Widget root = Make(tab, "questvpp_tbox.layout", x, y, w, h);
+		if (!root)
+			return MkEdit(tab, x, y, w, h);
+		QuestTextBox box = new QuestTextBox(root);
+		if (!box.m_Input)
+			return null;
+		m_Boxes.Insert(box);
+		return box.m_Input;
+	}
+
+	protected QuestTextBox BoxOf(Widget w)
+	{
+		foreach (QuestTextBox box : m_Boxes)
+		{
+			if (box.Owns(w))
+				return box;
+		}
+		return null;
+	}
+
+	// a slider -SLIDE_MAX .. +SLIDE_MAX: the label, a track and a knob on it
+	protected void MkSlider(int tab, float lx, float lw, float x, float y, float w, float h)
+	{
+		TextWidget label = MkLabel(tab, "", lx, y, lw, h);
+		Widget track = Make(tab, "questvpp_box.layout", x, y + h * 0.35, w, h * 0.3);
+		Widget knob = Make(tab, "questvpp_box.layout", x + w * 0.5 - 0.004, y, 0.008, h);
+		if (knob)
+			knob.SetColor(ARGB(255, 233, 163, 61));
+		m_SlideLabels.Insert(label);
+		m_SlideTracks.Insert(track);
+		m_SlideKnobs.Insert(knob);
+	}
+
+	protected void UpdateSlider(int axis)
+	{
+		if (axis < 0 || axis >= m_SlideLabels.Count())
+			return;
+		string axisName = "X";
+		if (axis == 1)
+			axisName = "Y (высота)";
+		else if (axis == 2)
+			axisName = "Z";
+		float off = m_SlideOff[axis];
+		string sign = "";
+		if (off > 0)
+			sign = "+";
+		TextWidget label = m_SlideLabels[axis];
+		if (label)
+			label.SetText("Сдвиг " + axisName + ": " + sign + Fmt(off) + " м");
+		Widget track = m_SlideTracks[axis];
+		Widget knob = m_SlideKnobs[axis];
+		if (!track || !knob)
+			return;
+		float tx;
+		float ty;
+		float tw;
+		float th;
+		track.GetPos(tx, ty);
+		track.GetSize(tw, th);
+		float kx;
+		float ky;
+		knob.GetPos(kx, ky);
+		float frac = (off + SLIDE_MAX) / (2 * SLIDE_MAX);
+		knob.SetPos(tx + tw * frac - 0.004, ky);
+	}
+
+	protected void ResetSliders()
+	{
+		m_DragAxis = -1;
+		for (int a = 0; a < 3; a++)
+		{
+			m_SlideOff[a] = 0;
+			UpdateSlider(a);
+		}
+	}
+
+	// dragging a knob: the mouse is pressed on a track; released = the quest giver is moved and saved
+	protected void UpdateDrag()
+	{
+		bool down = (GetMouseState(MouseState.LEFT) & MB_PRESSED_MASK) != 0;
+		int mx;
+		int my;
+		GetMousePos(mx, my);
+		if (down && !m_MouseWasDown && m_Tab == TAB_NPC && m_NpcSelId > 0)
+		{
+			for (int a = 0; a < 3; a++)
+			{
+				Widget track = m_SlideTracks[a];
+				if (!track || !track.IsVisible())
+					continue;
+				float sx;
+				float sy;
+				float sw;
+				float sh;
+				track.GetScreenPos(sx, sy);
+				track.GetScreenSize(sw, sh);
+				// the track is thin: a click a little above or below it counts too
+				if (mx >= sx - 6 && mx <= sx + sw + 6 && my >= sy - sh * 1.5 && my <= sy + sh * 2.5)
+					m_DragAxis = a;
+			}
+		}
+		if (down && m_DragAxis >= 0)
+		{
+			Widget dragged = m_SlideTracks[m_DragAxis];
+			float dx;
+			float dy;
+			float dw;
+			float dh;
+			dragged.GetScreenPos(dx, dy);
+			dragged.GetScreenSize(dw, dh);
+			float frac = 0.5;
+			if (dw > 0)
+				frac = Math.Clamp((mx - dx) / dw, 0, 1);
+			float off = Math.Round((frac * 2 - 1) * SLIDE_MAX * 10) / 10.0;
+			if (off != m_SlideOff[m_DragAxis])
+			{
+				m_SlideOff[m_DragAxis] = off;
+				UpdateSlider(m_DragAxis);
+			}
+		}
+		if (!down && m_DragAxis >= 0)
+		{
+			m_DragAxis = -1;
+			ApplySliders();
+		}
+		m_MouseWasDown = down;
+	}
+
+	protected void ApplySliders()
+	{
+		QuestNpc old = SelectedNpc();
+		if (!old)
+			return;
+		if (m_SlideOff[0] == 0 && m_SlideOff[1] == 0 && m_SlideOff[2] == 0)
+			return;
+		QuestNpc moved = NpcFromFields();
+		vector pos = old.Pos;
+		pos[0] = pos[0] + m_SlideOff[0];
+		pos[1] = pos[1] + m_SlideOff[1];
+		pos[2] = pos[2] + m_SlideOff[2];
+		moved.Pos = pos;
+		QuestClient.AdminSaveNpc(moved, false);
+		Say("Квестовик сдвинут, сохраняю...");
+	}
+
+	override bool OnMouseWheel(Widget w, int x, int y, int wheel)
+	{
+		QuestTextBox box = BoxOf(w);
+		if (box)
+		{
+			if (wheel > 0)
+				box.Scroll(-1);
+			else
+				box.Scroll(1);
+			return true;
+		}
+		return super.OnMouseWheel(w, x, y, wheel);
+	}
+
 	protected ButtonWidget MkButton(int tab, string text, float x, float y, float w, float h)
 	{
 		ButtonWidget b = ButtonWidget.Cast(Make(tab, "questvpp_button.layout", x, y, w, h));
@@ -220,8 +394,12 @@ class MenuQuestAdmin extends AdminHudSubMenu
 
 	protected void SetEdit(EditBoxWidget e, string text)
 	{
-		if (e)
-			e.SetText(text);
+		if (!e)
+			return;
+		e.SetText(text);
+		QuestTextBox box = BoxOf(e);
+		if (box)
+			box.Reset();
 	}
 
 	protected string Val(EditBoxWidget e)
@@ -283,38 +461,41 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		float lw = 0.135;
 		float ix = 0.44;
 		float iw = 0.2;
-		float h = 0.048;
+		float h = 0.044;
 		MkLabel(T, "Имя", lx, 0.065, lw, h);
-		m_EdNpcName = MkEdit(T, ix, 0.065, iw, h);
-		MkLabel(T, "Тип", lx, 0.123, lw, h);
-		m_BtnNpcKind = MkButton(T, "", ix, 0.123, iw, h);
-		MkLabel(T, "Класс сюрвика", lx, 0.181, lw, h);
-		m_EdNpcClass = MkEdit(T, ix, 0.181, iw, h);
-		MkLabel(T, "Одежда (через запятую)", lx, 0.239, lw, h);
-		m_EdNpcGear = MkEdit(T, ix, 0.239, iw, h);
-		MkLabel(T, "Радиус, м", lx, 0.297, lw, h);
-		m_EdNpcRadius = MkEdit(T, ix, 0.297, iw, h);
-		MkLabel(T, "Размер (1 = обычный)", lx, 0.355, lw, h);
-		m_EdNpcScale = MkEdit(T, ix, 0.355, iw, h);
-		MkLabel(T, "Высота, м (+/-)", lx, 0.413, lw, h);
-		m_EdNpcHeight = MkEdit(T, ix, 0.413, iw, h);
-		MkLabel(T, "Взгляд, °", lx, 0.471, lw, h);
-		m_EdNpcYaw = MkEdit(T, ix, 0.471, 0.06, h);
-		m_BtnYawMine = MkButton(T, "Как я", ix + 0.065, 0.471, 0.065, h);
-		m_BtnYawFace = MkButton(T, "Ко мне", ix + 0.135, 0.471, 0.065, h);
-		MkLabel(T, "Приветствие", lx, 0.529, lw, h);
-		m_EdNpcGreeting = MkEdit(T, ix, 0.529, iw, h);
+		m_EdNpcName = MkLongEdit(T, ix, 0.065, iw, h);
+		MkLabel(T, "Тип", lx, 0.115, lw, h);
+		m_BtnNpcKind = MkButton(T, "", ix, 0.115, iw, h);
+		MkLabel(T, "Класс сюрвика", lx, 0.165, lw, h);
+		m_EdNpcClass = MkLongEdit(T, ix, 0.165, iw, h);
+		MkLabel(T, "Одежда (через запятую)", lx, 0.215, lw, h);
+		m_EdNpcGear = MkLongEdit(T, ix, 0.215, iw, 0.07);
+		MkLabel(T, "Радиус, м", lx, 0.295, lw, h);
+		m_EdNpcRadius = MkEdit(T, ix, 0.295, iw, h);
+		MkLabel(T, "Размер (1 = обычный)", lx, 0.345, lw, h);
+		m_EdNpcScale = MkEdit(T, ix, 0.345, iw, h);
+		MkLabel(T, "Высота, м (+/-)", lx, 0.395, lw, h);
+		m_EdNpcHeight = MkEdit(T, ix, 0.395, iw, h);
+		MkLabel(T, "Взгляд, °", lx, 0.445, lw, h);
+		m_EdNpcYaw = MkEdit(T, ix, 0.445, 0.06, h);
+		m_BtnYawMine = MkButton(T, "Как я", ix + 0.065, 0.445, 0.065, h);
+		m_BtnYawFace = MkButton(T, "Ко мне", ix + 0.135, 0.445, 0.065, h);
+		MkLabel(T, "Приветствие", lx, 0.495, lw, h);
+		m_EdNpcGreeting = MkLongEdit(T, ix, 0.495, iw, 0.1);
+		MkSlider(T, lx, lw, ix, 0.61, iw, 0.04);
+		MkSlider(T, lx, lw, ix, 0.655, iw, 0.04);
+		MkSlider(T, lx, lw, ix, 0.7, iw, 0.04);
 
-		m_BtnNpcSave = MkButton(T, "Сохранить", lx, 0.6, 0.168, 0.052);
-		m_BtnNpcMove = MkButton(T, "Переместить сюда", lx + 0.172, 0.6, 0.168, 0.052);
-		m_BtnNpcDelete = MkButton(T, "Удалить квестовика", lx, 0.658, 0.34, 0.052);
-		MkText(T, "Сюрвик стоит и смотрит туда, куда указан взгляд. Зона разговора: невидимый квестовик, «Поговорить» появляется внутри радиуса. Одежда: классы предметов любых модов. Задания этого квестовика попадают в разговор сами.", lx, 0.73, 0.34, 0.24);
+		m_BtnNpcSave = MkButton(T, "Сохранить", lx, 0.755, 0.168, 0.05);
+		m_BtnNpcMove = MkButton(T, "Переместить сюда", lx + 0.172, 0.755, 0.168, 0.05);
+		m_BtnNpcDelete = MkButton(T, "Удалить квестовика", lx, 0.812, 0.34, 0.05);
+		MkText(T, "Ползунки двигают квестовика до 5 м по осям: отпустите мышь — он встанет на новое место. Зона разговора: невидимый квестовик, «Поговорить» внутри радиуса.", lx, 0.875, 0.34, 0.1);
 
 		float rx = 0.655;
 		float rw = 0.345;
 		MkLabel(T, "Разговор: вопрос игрока | ответ квестовика", rx, 0.065, rw, 0.04);
 		m_NpcLinesList = MkList(T, "ListNpcLines", rx, 0.11, rw, 0.5);
-		m_EdNpcLine = MkEdit(T, rx, 0.63, rw, h);
+		m_EdNpcLine = MkLongEdit(T, rx, 0.62, rw, 0.06);
 		float tw = 0.111;
 		m_BtnNpcLineAdd = MkButton(T, "Добавить", rx, 0.69, tw, h);
 		m_BtnNpcLineSet = MkButton(T, "Заменить", rx + tw + 0.006, 0.69, tw, h);
@@ -370,6 +551,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 	protected void ClearNpcFields()
 	{
 		m_NpcSelId = 0;
+		ResetSliders();
 		m_NpcKind = QuestNpcKind.SURVIVOR;
 		SetText(m_BtnNpcKind, KindText(m_NpcKind));
 		SetEdit(m_EdNpcName, "");
@@ -392,6 +574,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			return;
 		}
 		m_NpcSelId = n.Id;
+		ResetSliders();
 		m_NpcKind = n.Kind;
 		SetText(m_BtnNpcKind, KindText(m_NpcKind));
 		SetEdit(m_EdNpcName, n.Name);
@@ -468,28 +651,29 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		float lw = 0.135;
 		float ix = 0.44;
 		float iw = 0.2;
-		float h = 0.048;
+		float h = 0.044;
+		float th = 0.1;
 		MkLabel(T, "Название", lx, 0.065, lw, h);
-		m_EdTitle = MkEdit(T, ix, 0.065, iw, h);
-		MkLabel(T, "Квестовик", lx, 0.123, lw, h);
-		m_BtnQuestNpc = MkButton(T, "", ix, 0.123, iw, h);
-		MkLabel(T, "Открывается после", lx, 0.181, lw, h);
-		m_BtnRequires = MkButton(T, "", ix, 0.181, iw, h);
-		MkLabel(T, "Повторяемое", lx, 0.239, lw, h);
-		m_BtnRepeat = MkButton(T, "", ix, 0.239, iw, h);
-		MkLabel(T, "Игрок спрашивает", lx, 0.297, lw, h);
-		m_EdAsk = MkEdit(T, ix, 0.297, iw, h);
-		MkLabel(T, "Квестовик предлагает", lx, 0.355, lw, h);
-		m_EdOffer = MkEdit(T, ix, 0.355, iw, h);
-		MkLabel(T, "Когда игрок взял", lx, 0.413, lw, h);
-		m_EdAccept = MkEdit(T, ix, 0.413, iw, h);
-		MkLabel(T, "Если ещё не готово", lx, 0.471, lw, h);
-		m_EdProgress = MkEdit(T, ix, 0.471, iw, h);
-		MkLabel(T, "При сдаче", lx, 0.529, lw, h);
-		m_EdDone = MkEdit(T, ix, 0.529, iw, h);
-		m_BtnQuestSave = MkButton(T, "Сохранить", lx, 0.6, 0.168, 0.052);
-		m_BtnQuestDelete = MkButton(T, "Удалить задание", lx + 0.172, 0.6, 0.168, 0.052);
-		MkText(T, "«Открывается после»: задание появится у квестовика только когда выбранное выполнено — так строятся цепочки. Прогресс и задания видны игроку в КПК (вкладка «Задания»).", lx, 0.68, 0.34, 0.29);
+		m_EdTitle = MkLongEdit(T, ix, 0.065, iw, h);
+		MkLabel(T, "Квестовик", lx, 0.115, lw, h);
+		m_BtnQuestNpc = MkButton(T, "", ix, 0.115, iw, h);
+		MkLabel(T, "Открывается после", lx, 0.165, lw, h);
+		m_BtnRequires = MkButton(T, "", ix, 0.165, iw, h);
+		MkLabel(T, "Повторяемое", lx, 0.215, lw, h);
+		m_BtnRepeat = MkButton(T, "", ix, 0.215, iw, h);
+		MkLabel(T, "Игрок спрашивает", lx, 0.265, lw, h);
+		m_EdAsk = MkLongEdit(T, ix, 0.265, iw, h);
+		MkLabel(T, "Квестовик предлагает", lx, 0.315, lw, h);
+		m_EdOffer = MkLongEdit(T, ix, 0.315, iw, th);
+		MkLabel(T, "Когда игрок взял", lx, 0.425, lw, h);
+		m_EdAccept = MkLongEdit(T, ix, 0.425, iw, th);
+		MkLabel(T, "Если ещё не готово", lx, 0.535, lw, h);
+		m_EdProgress = MkLongEdit(T, ix, 0.535, iw, th);
+		MkLabel(T, "При сдаче", lx, 0.645, lw, h);
+		m_EdDone = MkLongEdit(T, ix, 0.645, iw, th);
+		m_BtnQuestSave = MkButton(T, "Сохранить", lx, 0.765, 0.168, 0.05);
+		m_BtnQuestDelete = MkButton(T, "Удалить задание", lx + 0.172, 0.765, 0.168, 0.05);
+		MkText(T, "Колесо мыши над полем листает длинный текст. «Открывается после» — цепочки. Задание без условий или без вопроса игрока игрокам не показывается.", lx, 0.83, 0.34, 0.14);
 
 		float rx = 0.655;
 		float rw = 0.345;
@@ -497,7 +681,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		m_BtnModeObj = MkButton(T, "", rx, 0.065, hw, h);
 		m_BtnModeRew = MkButton(T, "", rx + hw + 0.005, 0.065, hw, h);
 		m_QuestLinesList = MkList(T, "ListQuestLines", rx, 0.125, rw, 0.38);
-		m_EdQuestLine = MkEdit(T, rx, 0.52, rw, h);
+		m_EdQuestLine = MkLongEdit(T, rx, 0.515, rw, 0.055);
 		float tw = 0.111;
 		m_BtnQLineAdd = MkButton(T, "Добавить", rx, 0.578, tw, h);
 		m_BtnQLineSet = MkButton(T, "Заменить", rx + tw + 0.006, 0.578, tw, h);
@@ -537,7 +721,10 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		for (int i = 0; i < QuestClient.s_AdminQuests.Count(); i++)
 		{
 			QuestDef q = QuestClient.s_AdminQuests[i];
-			string row = "#" + q.Id + "  " + q.Title;
+			string title = q.Title;
+			if (title == "")
+				title = "(пустое — нажмите и заполните)";
+			string row = "#" + q.Id + "  " + title;
 			QuestNpc n = NpcById(q.NpcId);
 			if (n)
 				row += "  — " + n.Name;
@@ -576,13 +763,12 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			m_QuestNpcId = QuestClient.s_AdminNpcs[0].Id;
 		m_Requires = 0;
 		m_Repeat = false;
-		QuestDef d = new QuestDef();
-		SetEdit(m_EdTitle, d.Title);
-		SetEdit(m_EdAsk, d.Ask);
-		SetEdit(m_EdOffer, d.Offer);
-		SetEdit(m_EdAccept, d.Accept);
-		SetEdit(m_EdProgress, d.Progress);
-		SetEdit(m_EdDone, d.Done);
+		SetEdit(m_EdTitle, "");
+		SetEdit(m_EdAsk, "");
+		SetEdit(m_EdOffer, "");
+		SetEdit(m_EdAccept, "");
+		SetEdit(m_EdProgress, "");
+		SetEdit(m_EdDone, "");
 		m_Objectives.Clear();
 		m_Rewards.Clear();
 		UpdateQuestButtons();
@@ -660,8 +846,6 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		q.Id = m_QuestSelId;
 		q.NpcId = m_QuestNpcId;
 		q.Title = Val(m_EdTitle);
-		if (q.Title == "")
-			q.Title = "Задание";
 		q.Ask = Val(m_EdAsk);
 		q.Offer = Val(m_EdOffer);
 		q.Accept = Val(m_EdAccept);
@@ -722,6 +906,9 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		super.OnUpdate(timeslice);
 		if (!m_Init || !IsSubMenuVisible())
 			return;
+		foreach (QuestTextBox box : m_Boxes)
+			box.Sync();
+		UpdateDrag();
 
 		if (m_DataVer != QuestClient.s_AdminVersion)
 		{
@@ -926,9 +1113,15 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		// ---- quests
 		if (w == m_BtnNewQuest)
 		{
+			// an empty quest appears in the list at once (selected): fill in the fields and press «Сохранить»
 			ClearQuestFields();
+			QuestDef blank = QuestFromFields();
+			blank.Id = 0;
+			m_QuestSelId = 0;
 			m_QuestRow = -1;
-			Say("Новое задание: заполните поля, условия, награды и нажмите «Сохранить»");
+			m_PickNewQuest = true;
+			QuestClient.AdminSaveQuest(blank);
+			Say("Создаю пустое задание...");
 			return true;
 		}
 		if (w == m_BtnQuestNpc)
@@ -962,10 +1155,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		if (w == m_BtnQuestSave)
 		{
 			if (m_QuestNpcId == 0)
-			{
-				Say("Сначала создайте квестовика и выберите его в поле «Квестовик»");
-				return true;
-			}
+				Say("Квестовик не выбран: задание никому не назначено");
 			QuestDef saved = QuestFromFields();
 			if (saved.Id == 0)
 				m_PickNewQuest = true;
