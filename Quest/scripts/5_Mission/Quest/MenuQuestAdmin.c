@@ -166,7 +166,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		ShowTab(TAB_NPC);
 		if (!m_NpcList || !m_QuestList || !m_NodeList || !m_AnsList || !m_QuestLinesList)
 		{
-			Print("[Quest] !!! Quests window: list widgets not created: npcs " + (m_NpcList != null).ToString() + ", lines " + (m_NodeList != null).ToString() + ", answers " + (m_AnsList != null).ToString() + ", quests " + (m_QuestList != null).ToString() + ", conditions " + (m_QuestLinesList != null).ToString());
+			Print("[Quest] !!! Quests window: list widgets not created: npcs " + Has(m_NpcList) + ", lines " + Has(m_NodeList) + ", answers " + Has(m_AnsList) + ", quests " + Has(m_QuestList) + ", conditions " + Has(m_QuestLinesList));
 			Say("Ошибка: списки не созданы, пересоберите мод");
 			return;
 		}
@@ -432,7 +432,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		{
 			// not in the window layout of this build: a list of its own
 			list = TextListboxWidget.Cast(GetGame().GetWorkspace().CreateWidgets(DIR + "questvpp_list.layout", m_Content));
-			Print("[Quest] Quests window: list " + name + " not in questvpp_window.layout, created separately: " + (list != null).ToString());
+			Print("[Quest] Quests window: list " + name + " not in questvpp_window.layout, created separately: " + Has(list));
 			if (!list)
 				return null;
 		}
@@ -479,6 +479,13 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		if (t == "")
 			return def;
 		return t.ToFloat();
+	}
+
+	protected string Has(Widget w)
+	{
+		if (w)
+			return "да";
+		return "НЕТ";
 	}
 
 	protected string Fmt(float v)
