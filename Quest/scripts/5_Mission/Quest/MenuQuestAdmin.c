@@ -21,6 +21,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 	protected static const int TAB_TALK = 2;
 
 	protected bool m_Init;
+	protected ref map<string, TextListboxWidget> m_Lists = new map<string, TextListboxWidget>();
 	protected Widget m_Content;
 	protected int m_Tab;
 	protected ref array<Widget> m_TabNpc = new array<Widget>();
@@ -140,6 +141,17 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		m_TitlePanel = M_SUB_WIDGET.FindAnyWidget("Header");
 		m_closeButton = ButtonWidget.Cast(M_SUB_WIDGET.FindAnyWidget("BtnClose"));
 		m_Content = M_SUB_WIDGET.FindAnyWidget("Content");
+		// the lists of the window layout are taken before anything else is added to the window
+		if (m_Content)
+		{
+			array<string> listNames = {"ListNpcs", "ListNpcLines", "ListAnswers", "ListQuests", "ListQuestLines"};
+			foreach (string listName : listNames)
+				m_Lists.Set(listName, TextListboxWidget.Cast(m_Content.FindAnyWidget(listName)));
+		}
+		else
+		{
+			Print("[Quest] !!! Quests window: no Content in questvpp_window.layout");
+		}
 
 		m_BtnTabNpc = MkButton(-1, "Квестовики", 0.0, 0.0, 0.13, 0.05);
 		m_BtnTabTalk = MkButton(-1, "Разговор", 0.135, 0.0, 0.13, 0.05);
@@ -154,13 +166,14 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		ShowTab(TAB_NPC);
 		if (!m_NpcList || !m_QuestList || !m_NodeList || !m_AnsList || !m_QuestLinesList)
 		{
-			Print("[Quest] !!! Quests window: list widgets not created (old questvpp_window.layout in the PBO?)");
+			Print("[Quest] !!! Quests window: list widgets not created: npcs " + (m_NpcList != null).ToString() + ", lines " + (m_NodeList != null).ToString() + ", answers " + (m_AnsList != null).ToString() + ", quests " + (m_QuestList != null).ToString() + ", conditions " + (m_QuestLinesList != null).ToString());
 			Say("Ошибка: списки не созданы, пересоберите мод");
 			return;
 		}
 		ClearNpcFields();
 		ClearQuestFields();
 		m_Init = true;
+		Print("[Quest] Quests window ready (v3: 3 tabs, labels in text boxes)");
 		QuestClient.AdminRequest();
 	}
 
@@ -412,9 +425,17 @@ class MenuQuestAdmin extends AdminHudSubMenu
 	{
 		if (!m_Content)
 			return null;
-		TextListboxWidget list = TextListboxWidget.Cast(m_Content.FindAnyWidget(name));
+		TextListboxWidget list;
+		if (!m_Lists.Find(name, list) || !list)
+			list = TextListboxWidget.Cast(m_Content.FindAnyWidget(name));
 		if (!list)
-			return null;
+		{
+			// not in the window layout of this build: a list of its own
+			list = TextListboxWidget.Cast(GetGame().GetWorkspace().CreateWidgets(DIR + "questvpp_list.layout", m_Content));
+			Print("[Quest] Quests window: list " + name + " not in questvpp_window.layout, created separately: " + (list != null).ToString());
+			if (!list)
+				return null;
+		}
 		list.SetPos(x, y);
 		list.SetSize(w, h);
 		list.Show(true);
