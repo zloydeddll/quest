@@ -147,18 +147,45 @@ class QuestTextBox
 			m_MouseWasDown = down;
 			if (m_LastText != "#" && text != m_LastText && !m_Active)
 				m_Active = true;
+			// the arrows of a VPP window move the focus to another field: the field being typed in keeps it
+			if (m_Active && GetFocus() != m_Input)
+				SetFocus(m_Input);
 			focused = GetFocus() == m_Input || m_Active;
 		}
 		int len = text.LengthUtf8();
 		if (focused && !m_WasFocused)
+		{
 			m_Caret = len;
+			m_Input.SetText(text);      // the engine's own cursor to the end
+		}
 		m_WasFocused = focused;
 		if (focused)
 		{
 			if (m_LastText != "#" && text != m_LastText)
-				m_Caret = CaretAfterEdit(m_LastText, text);
+			{
+				// the engine types at the end of the text: what it typed / removed goes to our cursor
+				string edited = PlaceEdit(m_LastText, text);
+				if (edited != text)
+				{
+					m_Input.SetText(edited);
+					text = edited;
+				}
+			}
 			else
-				MoveCaretByKeys(len);
+			{
+				int stepped = MoveCaretByKeys(len);
+				if (stepped == 5 && m_Caret < len)
+				{
+					// Delete: the letter after the cursor
+					text = text.SubstringUtf8(0, m_Caret) + text.SubstringUtf8(m_Caret + 1, len - m_Caret - 1);
+					m_Input.SetText(text);
+				}
+				else if (stepped > 0)
+				{
+					m_Input.SetText(text);  // keeps the engine's cursor at the end
+				}
+			}
+			len = text.LengthUtf8();
 			m_Caret = Math.Clamp(m_Caret, 0, len);
 		}
 
@@ -294,8 +321,34 @@ class QuestTextBox
 		return lenA - suf;
 	}
 
-	// arrows / Home / End; a held arrow repeats like in the engine's box
-	protected void MoveCaretByKeys(int len)
+	// the text changed from "before" to "after" by the engine, whose cursor is at the end: letters added at
+	// the end are moved to our cursor, letters removed at the end (Backspace) are removed before our cursor
+	protected string PlaceEdit(string before, string after)
+	{
+		int lenB = before.LengthUtf8();
+		int lenA = after.LengthUtf8();
+		int c = Math.Clamp(m_Caret, 0, lenB);
+		if (lenA > lenB && after.IndexOf(before) == 0)
+		{
+			string added = after.Substring(before.Length(), after.Length() - before.Length());
+			m_Caret = c + lenA - lenB;
+			return before.SubstringUtf8(0, c) + added + before.SubstringUtf8(c, lenB - c);
+		}
+		if (lenA < lenB && before.IndexOf(after) == 0)
+		{
+			int removed = lenB - lenA;
+			if (removed > c)
+				removed = c;
+			m_Caret = c - removed;
+			return before.SubstringUtf8(0, c - removed) + before.SubstringUtf8(c, lenB - c);
+		}
+		// anything else (pasted in the middle, cleared...): the cursor after the changed part
+		m_Caret = CaretAfterEdit(before, after);
+		return after;
+	}
+
+	// arrows / Home / End / Delete; a held key repeats like in the engine's box. Returns the key stepped (0 none)
+	protected int MoveCaretByKeys(int len)
 	{
 		int key = 0;
 		if (KeyState(KeyCode.KC_LEFT))
@@ -306,6 +359,8 @@ class QuestTextBox
 			key = 3;
 		else if (KeyState(KeyCode.KC_END))
 			key = 4;
+		else if (KeyState(KeyCode.KC_DELETE))
+			key = 5;
 		int now = GetGame().GetTime();
 		bool step = false;
 		if (key != m_HeldKey)
@@ -321,7 +376,7 @@ class QuestTextBox
 			step = true;
 		}
 		if (!step)
-			return;
+			return 0;
 		if (key == 1)
 			m_Caret--;
 		else if (key == 2)
@@ -330,6 +385,7 @@ class QuestTextBox
 			m_Caret = 0;
 		else if (key == 4)
 			m_Caret = len;
+		return key;
 	}
 
 	// the last letter cut in half (Backspace in the engine's edit box removes one byte, a Russian letter is two)
