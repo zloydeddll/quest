@@ -22,6 +22,9 @@ class QuestTextBox
 	// counts as the one being typed in
 	bool m_Active;
 	bool m_MouseWasDown;
+	// a text that is only shown (labels, hints): no input, transparent box, broken into lines to fit
+	bool m_Static;
+	string m_StaticText;
 
 	void QuestTextBox(Widget root)
 	{
@@ -32,6 +35,27 @@ class QuestTextBox
 		m_View = MultilineTextWidget.Cast(root.FindAnyWidget("View"));
 		if (m_Input)
 			m_Input.SetColor(ARGB(0, 0, 0, 0));
+	}
+
+	void MakeStatic(string text)
+	{
+		m_Static = true;
+		m_StaticText = text;
+		if (m_Input)
+			m_Input.Show(false);
+		if (m_Root)
+			m_Root.SetColor(ARGB(0, 0, 0, 0));
+		if (m_View)
+			m_View.SetText(text);
+		m_Shown = "#";
+	}
+
+	void SetStatic(string text)
+	{
+		m_StaticText = text;
+		m_Shown = "#";
+		m_LastText = "#";
+		m_Scroll = 0;
 	}
 
 	bool Owns(Widget w)
@@ -56,31 +80,36 @@ class QuestTextBox
 	{
 		if (!m_Input || !m_View || !m_Root || !m_Root.IsVisible())
 			return;
-		string text = m_Input.GetText();
-		string cleaned = DropTornTail(text);
-		if (cleaned != text)
+		string text = m_StaticText;
+		bool focused = false;
+		if (!m_Static)
 		{
-			m_Input.SetText(cleaned);
-			text = cleaned;
+			text = m_Input.GetText();
+			string cleaned = DropTornTail(text);
+			if (cleaned != text)
+			{
+				m_Input.SetText(cleaned);
+				text = cleaned;
+			}
+			bool down = (GetMouseState(MouseState.LEFT) & MB_PRESSED_MASK) != 0;
+			if (down && !m_MouseWasDown)
+			{
+				int mx;
+				int my;
+				GetMousePos(mx, my);
+				float rx;
+				float ry;
+				float rw;
+				float rh;
+				m_Root.GetScreenPos(rx, ry);
+				m_Root.GetScreenSize(rw, rh);
+				m_Active = mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh;
+			}
+			m_MouseWasDown = down;
+			if (m_LastText != "#" && text != m_LastText && !m_Active)
+				m_Active = true;
+			focused = GetFocus() == m_Input || m_Active;
 		}
-		bool down = (GetMouseState(MouseState.LEFT) & MB_PRESSED_MASK) != 0;
-		if (down && !m_MouseWasDown)
-		{
-			int mx;
-			int my;
-			GetMousePos(mx, my);
-			float rx;
-			float ry;
-			float rw;
-			float rh;
-			m_Root.GetScreenPos(rx, ry);
-			m_Root.GetScreenSize(rw, rh);
-			m_Active = mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh;
-		}
-		m_MouseWasDown = down;
-		if (m_LastText != "#" && text != m_LastText && !m_Active)
-			m_Active = true;
-		bool focused = GetFocus() == m_Input || m_Active;
 		int len = text.LengthUtf8();
 		if (focused && !m_WasFocused)
 			m_Caret = len;
@@ -261,7 +290,24 @@ class QuestTextBox
 	}
 
 	// lines of at most "chars" letters, broken at a space; a longer word is cut
+	// lines of the text (its own line breaks kept), each broken to fit
 	static array<string> Wrap(string text, int chars)
+	{
+		array<string> result = new array<string>();
+		array<string> paragraphs = new array<string>();
+		text.Split("\n", paragraphs);
+		if (paragraphs.Count() == 0)
+			paragraphs.Insert("");
+		foreach (string para : paragraphs)
+		{
+			array<string> part = WrapLine(para, chars);
+			foreach (string partLine : part)
+				result.Insert(partLine);
+		}
+		return result;
+	}
+
+	static array<string> WrapLine(string text, int chars)
 	{
 		array<string> result = new array<string>();
 		string rest = text;

@@ -118,7 +118,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 	protected ButtonWidget m_BtnQLineDel;
 	protected ButtonWidget m_BtnPointHere;
 	protected ButtonWidget m_BtnItemInHands;
-	protected MultilineTextWidget m_QuestHelp;
+	protected QuestTextBox m_QuestHelp;
 
 	// text fields that keep long text inside the box (QuestTextBox)
 	protected ref array<ref QuestTextBox> m_Boxes = new array<ref QuestTextBox>();
@@ -202,20 +202,35 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		return wd;
 	}
 
-	protected TextWidget MkLabel(int tab, string text, float x, float y, float w, float h)
+	// labels and hints are drawn by the text field layout (questvpp_tbox) with the input hidden:
+	// widgets loaded from the small text-only layouts came out as empty boxes on some clients
+	protected QuestTextBox MkStatic(int tab, string text, float x, float y, float w, float h)
 	{
-		TextWidget t = TextWidget.Cast(Make(tab, "questvpp_label.layout", x, y, w, h));
-		if (t)
-			t.SetText(text);
-		return t;
+		Widget root = Make(tab, "questvpp_tbox.layout", x, y, w, h);
+		if (!root)
+			return null;
+		QuestTextBox box = new QuestTextBox(root);
+		box.MakeStatic(text);
+		return box;
 	}
 
-	protected MultilineTextWidget MkText(int tab, string text, float x, float y, float w, float h)
+	// one line of text (SetText / SetColor on the result)
+	protected TextWidget MkLabel(int tab, string text, float x, float y, float w, float h)
 	{
-		MultilineTextWidget t = MultilineTextWidget.Cast(Make(tab, "questvpp_mtext.layout", x, y, w, h));
-		if (t)
-			t.SetText(text);
-		return t;
+		QuestTextBox box = MkStatic(tab, text, x, y, w, h);
+		if (!box || !box.m_View)
+			return null;
+		box.m_View.SetPos(0.02, 0.18);
+		return box.m_View;
+	}
+
+	// a hint broken into lines to fit (the wheel scrolls it); its text is changed by SetStatic
+	protected QuestTextBox MkText(int tab, string text, float x, float y, float w, float h)
+	{
+		QuestTextBox box = MkStatic(tab, text, x, y, w, h);
+		if (box)
+			m_Boxes.Insert(box);
+		return box;
 	}
 
 	protected EditBoxWidget MkEdit(int tab, float x, float y, float w, float h)
@@ -1105,7 +1120,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		m_EdDone = MkLongEdit(T, ix, 0.645, iw, th);
 		m_BtnQuestSave = MkButton(T, "Сохранить", lx, 0.765, 0.168, 0.05);
 		m_BtnQuestDelete = MkButton(T, "Удалить задание", lx + 0.172, 0.765, 0.168, 0.05);
-		MkText(T, "Колесо мыши над полем листает длинный текст. «Открывается после» — цепочки. Задание без условий или без вопроса игрока игрокам не показывается.", lx, 0.83, 0.34, 0.14);
+		MkText(T, "Колесо мыши над полем листает длинный текст. «Открывается после» — цепочки. Задание без условий игрокам не показывается. «Игрок спрашивает» — для заданий, не привязанных к ответу в разговоре.", lx, 0.83, 0.34, 0.14);
 
 		float rx = 0.655;
 		float rw = 0.345;
@@ -1253,14 +1268,14 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			SetText(m_BtnModeObj, "> Условия <");
 			SetText(m_BtnModeRew, "Награды");
 			if (m_QuestHelp)
-				m_QuestHelp.SetText("Условия, по строке на каждое:\nitem КЛАСС 15 take — 15 шт. в инвентаре или руках (take = заберут при сдаче)\nvisit X Y Z 50 Название — прийти в точку (радиус 50 м; X Y Z как в VPP)\nkill ZombieBase 10 — убить (AnimalBase — животные, SurvivorBase — люди, или класс)\ntalk 3 — поговорить с квестовиком #3");
+				m_QuestHelp.SetStatic("Условия, по строке на каждое:\nitem КЛАСС 15 take — 15 шт. в инвентаре или руках (take = заберут при сдаче)\nvisit X Y Z 50 Название — прийти в точку (радиус 50 м; X Y Z как в VPP)\nkill ZombieBase 10 — убить (AnimalBase — животные, SurvivorBase — люди, или класс)\ntalk 3 — поговорить с квестовиком #3");
 		}
 		else
 		{
 			SetText(m_BtnModeObj, "Условия");
 			SetText(m_BtnModeRew, "> Награды <");
 			if (m_QuestHelp)
-				m_QuestHelp.SetText("Награды, по строке на каждую:\nitem КЛАСС 2 — предмет (патроны и стаки: число = количество)\ninfo текст — информация: игрок увидит её при сдаче и в КПК (например, координаты тайника)\n\nКлассы — любые, из любых модов.");
+				m_QuestHelp.SetStatic("Награды, по строке на каждую:\nitem КЛАСС 2 — предмет (патроны и стаки: число = количество)\ninfo текст — информация: игрок увидит её при сдаче и в КПК (например, координаты тайника)\n\nКлассы — любые, из любых модов.");
 		}
 		FillQuestLines();
 	}
