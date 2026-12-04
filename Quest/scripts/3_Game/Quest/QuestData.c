@@ -50,7 +50,7 @@ class QuestNpc
 class QuestObjType
 {
 	static const int ITEM = 0;    // item ClassName Count [take]   - have so many in the inventory / hands
-	static const int VISIT = 1;   // visit X Z Radius Name...      - come to a place
+	static const int VISIT = 1;   // visit X Y Z Radius Name...    - come to a place (old form: visit X Z Radius Name)
 	static const int KILL = 2;    // kill ClassName Count          - kill after taking the quest (ZombieBase, AnimalBase, SurvivorBase...)
 	static const int TALK = 3;    // talk NpcId                    - talk to another quest giver
 };
@@ -91,11 +91,26 @@ class QuestObjective
 		}
 		if (kind == "visit" && w.Count() >= 3)
 		{
+			// the numbers after visit: X Y Z Radius (as VPP shows a position), or the older X Z Radius
+			int nums = 0;
+			while (1 + nums < w.Count() && nums < 4 && QuestUtil.IsNumber(w[1 + nums]))
+				nums++;
+			if (nums < 2)
+				return null;
 			o.Type = QuestObjType.VISIT;
-			o.Pos = Vector(w[1].ToFloat(), 0, w[2].ToFloat());
-			if (w.Count() >= 4)
-				o.Radius = Math.Max(5, w[3].ToFloat());
-			o.Name = QuestUtil.Rest(w, 4);
+			int nameFrom = 1 + nums;
+			if (nums == 4)
+			{
+				o.Pos = Vector(w[1].ToFloat(), w[2].ToFloat(), w[3].ToFloat());
+				o.Radius = Math.Max(5, w[4].ToFloat());
+			}
+			else
+			{
+				o.Pos = Vector(w[1].ToFloat(), 0, w[2].ToFloat());
+				if (nums == 3)
+					o.Radius = Math.Max(5, w[3].ToFloat());
+			}
+			o.Name = QuestUtil.Rest(w, nameFrom);
 			if (o.Name == "")
 				o.Name = "точка " + Math.Round(o.Pos[0]) + ", " + Math.Round(o.Pos[2]);
 			return o;
@@ -196,6 +211,7 @@ class QuestPlayer
 	int Version = 1;
 	ref array<ref QuestActive> Active = new array<ref QuestActive>();
 	ref array<int> Done = new array<int>();      // finished quests (a repeatable one is in it once)
+	ref array<int> Talked = new array<int>();    // quest givers whose conversation the player went through
 };
 
 class QuestUtil
@@ -214,6 +230,24 @@ class QuestUtil
 				words.Insert(w);
 		}
 		return words;
+	}
+
+	// "12", "-3.5", "4012,7"
+	static bool IsNumber(string word)
+	{
+		if (word == "")
+			return false;
+		string digits = "0123456789.,-";
+		bool any = false;
+		for (int i = 0; i < word.Length(); i++)
+		{
+			string c = word.Get(i);
+			if (digits.IndexOf(c) < 0)
+				return false;
+			if (c != "." && c != "," && c != "-")
+				any = true;
+		}
+		return any;
 	}
 
 	static string Rest(array<string> words, int from)

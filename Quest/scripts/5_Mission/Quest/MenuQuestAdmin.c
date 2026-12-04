@@ -493,14 +493,14 @@ class MenuQuestAdmin extends AdminHudSubMenu
 
 		float rx = 0.655;
 		float rw = 0.345;
-		MkLabel(T, "Разговор: вопрос игрока | ответ квестовика", rx, 0.065, rw, 0.04);
+		MkLabel(T, "Разговор по порядку: ответ игрока | квестовик дальше", rx, 0.065, rw, 0.04);
 		m_NpcLinesList = MkList(T, "ListNpcLines", rx, 0.11, rw, 0.5);
 		m_EdNpcLine = MkLongEdit(T, rx, 0.62, rw, 0.06);
 		float tw = 0.111;
 		m_BtnNpcLineAdd = MkButton(T, "Добавить", rx, 0.69, tw, h);
 		m_BtnNpcLineSet = MkButton(T, "Заменить", rx + tw + 0.006, 0.69, tw, h);
 		m_BtnNpcLineDel = MkButton(T, "Удалить", rx + 2 * (tw + 0.006), 0.69, tw, h);
-		MkText(T, "Пример строки:\nКто ты такой? | Местный я. Торгую, чем придётся.\n\nКаждый вопрос — вариант ответа игрока (колесо мыши). После ответа квестовика игрок снова видит все варианты. Всего вариантов в разговоре до 8 (с заданиями и «До встречи»).", rx, 0.76, rw, 0.21);
+		MkText(T, "Квестовик здоровается (Приветствие), игрок отвечает строкой 1 (до черты), квестовик говорит то, что после черты, игрок отвечает строкой 2 и т. д. Задания квестовик предлагает только после последней строки (игрок проходит разговор один раз).\nПример: Привет | Здорово. Работа нужна?", rx, 0.76, rw, 0.21);
 	}
 
 	protected QuestNpc SelectedNpc()
@@ -817,7 +817,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			SetText(m_BtnModeObj, "> Условия <");
 			SetText(m_BtnModeRew, "Награды");
 			if (m_QuestHelp)
-				m_QuestHelp.SetText("Условия, по строке на каждое:\nitem КЛАСС 15 take — 15 шт. в инвентаре или руках (take = заберут при сдаче)\nvisit X Z 50 Название — прийти в точку (радиус 50 м)\nkill ZombieBase 10 — убить (AnimalBase — животные, SurvivorBase — люди, или класс)\ntalk 3 — поговорить с квестовиком #3");
+				m_QuestHelp.SetText("Условия, по строке на каждое:\nitem КЛАСС 15 take — 15 шт. в инвентаре или руках (take = заберут при сдаче)\nvisit X Y Z 50 Название — прийти в точку (радиус 50 м; X Y Z как в VPP)\nkill ZombieBase 10 — убить (AnimalBase — животные, SurvivorBase — люди, или класс)\ntalk 3 — поговорить с квестовиком #3");
 		}
 		else
 		{
@@ -1096,6 +1096,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			else
 				m_NpcLines.Insert(talk);
 			FillNpcLines();
+			SetEdit(m_EdNpcLine, "");
 			Say("Строка изменена: не забудьте «Сохранить»");
 			return true;
 		}
@@ -1201,6 +1202,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			else
 				target.Insert(qline);
 			FillQuestLines();
+			SetEdit(m_EdQuestLine, "");
 			Say("Строка изменена: не забудьте «Сохранить»");
 			return true;
 		}
@@ -1221,7 +1223,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			if (here)
 			{
 				vector p = here.GetPosition();
-				SetEdit(m_EdQuestLine, "visit " + Math.Round(p[0]) + " " + Math.Round(p[2]) + " 30 Место");
+				SetEdit(m_EdQuestLine, "visit " + Math.Round(p[0]) + " " + Math.Round(p[1]) + " " + Math.Round(p[2]) + " 30 Место");
 				if (m_LinesMode != 0)
 					SetLinesMode(0);
 			}

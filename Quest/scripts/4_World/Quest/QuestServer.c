@@ -2,7 +2,7 @@
 
 class QuestTalkKind
 {
-	static const int CUSTOM = 0;     // a free question (QuestNpc.Talk)
+	static const int CUSTOM = 0;     // a step of the conversation (QuestNpc.Talk, in order)
 	static const int ASK = 1;        // ask for a quest
 	static const int ACCEPT = 2;
 	static const int DECLINE = 3;
@@ -150,6 +150,8 @@ class QuestServer
 					data.Active = new array<ref QuestActive>();
 				if (!data.Done)
 					data.Done = new array<int>();
+				if (!data.Talked)
+					data.Talked = new array<int>();
 				// quests deleted while the player was away
 				for (int ai = data.Active.Count() - 1; ai >= 0; ai--)
 				{
@@ -843,23 +845,38 @@ class QuestServer
 			if (free.NpcId == n.Id && Available(data, free))
 				AddOption(options, free.Ask, QuestTalkKind.ASK, free.Id);
 		}
-		for (int i = 0; i < n.Talk.Count(); i++)
-		{
-			string question;
-			string answer;
-			QuestUtil.SplitTalk(n.Talk[i], question, answer);
-			if (question != "")
-				AddOption(options, question, QuestTalkKind.CUSTOM, i);
-		}
 		while (options.Count() > QUEST_MAX_ANSWERS - 1)
 			options.Remove(options.Count() - 1);
 		options.Insert(new QuestTalkOption("До встречи", QuestTalkKind.BYE, 0));
 		return options;
 	}
 
+	// the conversation of a quest giver is one chain: he speaks, the player answers (line i: "answer of the
+	// player | what he says next"), ... The quests are offered once the player went through it (once per player).
+	protected bool TalkPassed(string sid, QuestNpc n)
+	{
+		if (n.Talk.Count() == 0)
+			return true;
+		return Data(sid).Talked.Find(n.Id) >= 0;
+	}
+
+	protected array<ref QuestTalkOption> ChainOptions(QuestNpc n, int step)
+	{
+		array<ref QuestTalkOption> options = new array<ref QuestTalkOption>();
+		string question;
+		string answer;
+		QuestUtil.SplitTalk(n.Talk[step], question, answer);
+		AddOption(options, question, QuestTalkKind.CUSTOM, step);
+		options.Insert(new QuestTalkOption("До встречи", QuestTalkKind.BYE, 0));
+		return options;
+	}
+
 	protected void ShowStart(PlayerBase p, string sid, QuestNpc n, string text)
 	{
-		Show(p, sid, n, text, StartOptions(sid, n));
+		if (!TalkPassed(sid, n))
+			Show(p, sid, n, text, ChainOptions(n, 0));
+		else
+			Show(p, sid, n, text, StartOptions(sid, n));
 	}
 
 	protected void Show(PlayerBase p, string sid, QuestNpc n, string text, array<ref QuestTalkOption> options)
@@ -939,7 +956,21 @@ class QuestServer
 				QuestUtil.SplitTalk(n.Talk[op.Arg], question, answer);
 			if (answer == "")
 				answer = "...";
-			ShowStart(p, sid, n, answer);
+			int nextStep = op.Arg + 1;
+			if (nextStep < n.Talk.Count())
+			{
+				Show(p, sid, n, answer, ChainOptions(n, nextStep));
+			}
+			else
+			{
+				// the end of the conversation: from now on this quest giver offers his quests
+				if (data.Talked.Find(n.Id) < 0)
+				{
+					data.Talked.Insert(n.Id);
+					MarkDirty(sid);
+				}
+				Show(p, sid, n, answer, StartOptions(sid, n));
+			}
 		}
 		else if (op.Kind == QuestTalkKind.ASK && q)
 		{

@@ -1,6 +1,6 @@
 // A text field whose text never runs out of its box: the engine's edit box does not scroll its text, so
 // its own text is hidden and the text is drawn over it, broken into lines that fit (the KPK does the same).
-// While typing, the end of the text is shown; the mouse wheel over the field scrolls the lines.
+// While typing, the line with the cursor | is shown (arrows, Home, End move it); the mouse wheel scrolls the lines.
 class QuestTextBox
 {
 	Widget m_Root;
@@ -11,6 +11,13 @@ class QuestTextBox
 	string m_Shown = "#";
 	int m_LineCount;
 	int m_Visible = 1;
+	// where the engine's (hidden) cursor is, in letters: it cannot be asked, so it is followed: the arrows
+	// move it, typing puts it after what was typed / removed
+	int m_Caret = -1;
+	bool m_WasFocused;
+	int m_HeldKey;
+	int m_HeldSince;
+	int m_LastRepeat;
 
 	void QuestTextBox(Widget root)
 	{
@@ -53,6 +60,18 @@ class QuestTextBox
 			text = cleaned;
 		}
 		bool focused = GetFocus() == m_Input;
+		int len = text.LengthUtf8();
+		if (focused && !m_WasFocused)
+			m_Caret = len;
+		m_WasFocused = focused;
+		if (focused)
+		{
+			if (m_LastText != "#" && text != m_LastText)
+				m_Caret = CaretAfterEdit(m_LastText, text);
+			else
+				MoveCaretByKeys(len);
+			m_Caret = Math.Clamp(m_Caret, 0, len);
+		}
 
 		float bw;
 		float bh;
@@ -72,14 +91,37 @@ class QuestTextBox
 			visible = 1;
 		m_Visible = visible;
 
-		array<string> lines = Wrap(text, chars);
+		// the cursor is a marker letter put into the text before it is broken into lines
+		string marked = text;
+		if (focused)
+			marked = text.SubstringUtf8(0, m_Caret) + CARET + text.SubstringUtf8(m_Caret, len - m_Caret);
+		array<string> lines = Wrap(marked, chars);
 		m_LineCount = lines.Count();
 		int maxScroll = Math.Max(0, lines.Count() - visible);
-		if (text != m_LastText)
+		int caretLine = -1;
+		if (focused)
 		{
-			// typing: follow the end of the text
-			if (focused && m_LastText != "#")
-				m_Scroll = maxScroll;
+			for (int cl = 0; cl < lines.Count(); cl++)
+			{
+				if (lines[cl].IndexOf(CARET) >= 0)
+				{
+					caretLine = cl;
+					string withBar = lines[cl];
+					withBar.Replace(CARET, "|");
+					lines.Set(cl, withBar);
+				}
+			}
+		}
+		if (text != m_LastText || focused)
+		{
+			// keep the line with the cursor in sight
+			if (caretLine >= 0)
+			{
+				if (caretLine < m_Scroll)
+					m_Scroll = caretLine;
+				else if (caretLine >= m_Scroll + visible)
+					m_Scroll = caretLine - visible + 1;
+			}
 			m_LastText = text;
 		}
 		m_Scroll = Math.Clamp(m_Scroll, 0, maxScroll);
@@ -92,14 +134,66 @@ class QuestTextBox
 				shown += "\n";
 			shown += lines[i];
 		}
-		if (focused && last == lines.Count())
-			shown += "_";
-		else if (last < lines.Count())
+		if (last < lines.Count())
 			shown += " ...";
 		if (shown == m_Shown)
 			return;
 		m_Shown = shown;
 		m_View.SetText(shown);
+	}
+
+	static const string CARET = "¦";
+
+	// where the cursor stands after the text changed: right after the part that differs
+	static int CaretAfterEdit(string before, string after)
+	{
+		int lenB = before.LengthUtf8();
+		int lenA = after.LengthUtf8();
+		int pre = 0;
+		while (pre < lenB && pre < lenA && before.SubstringUtf8(pre, 1) == after.SubstringUtf8(pre, 1))
+			pre++;
+		int suf = 0;
+		while (suf < lenB - pre && suf < lenA - pre && before.SubstringUtf8(lenB - 1 - suf, 1) == after.SubstringUtf8(lenA - 1 - suf, 1))
+			suf++;
+		return lenA - suf;
+	}
+
+	// arrows / Home / End; a held arrow repeats like in the engine's box
+	protected void MoveCaretByKeys(int len)
+	{
+		int key = 0;
+		if (KeyState(KeyCode.KC_LEFT))
+			key = 1;
+		else if (KeyState(KeyCode.KC_RIGHT))
+			key = 2;
+		else if (KeyState(KeyCode.KC_HOME))
+			key = 3;
+		else if (KeyState(KeyCode.KC_END))
+			key = 4;
+		int now = GetGame().GetTime();
+		bool step = false;
+		if (key != m_HeldKey)
+		{
+			m_HeldKey = key;
+			m_HeldSince = now;
+			m_LastRepeat = now;
+			step = key != 0;
+		}
+		else if (key != 0 && now - m_HeldSince > 450 && now - m_LastRepeat > 40)
+		{
+			m_LastRepeat = now;
+			step = true;
+		}
+		if (!step)
+			return;
+		if (key == 1)
+			m_Caret--;
+		else if (key == 2)
+			m_Caret++;
+		else if (key == 3)
+			m_Caret = 0;
+		else if (key == 4)
+			m_Caret = len;
 	}
 
 	// the last letter cut in half (Backspace in the engine's edit box removes one byte, a Russian letter is two)
