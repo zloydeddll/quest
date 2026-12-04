@@ -73,6 +73,7 @@ class QuestServer
 		if (!FileExist(PLAYERS_DIR))
 			MakeDirectory(PLAYERS_DIR);
 		LoadDB();
+		RenumberNpcs();
 		foreach (QuestNpc n : m_DB.Npcs)
 			SpawnNpc(n);
 		#ifdef KPK
@@ -124,6 +125,88 @@ class QuestServer
 			if (fixQuest.Id >= m_DB.NextQuestId)
 				m_DB.NextQuestId = fixQuest.Id + 1;
 		}
+	}
+
+	// quest givers are always numbered 1, 2, 3 ... in the order of the list: after a deletion the next ones
+	// move up. Quests, «talk N» conditions, conversations in progress and the players' records follow.
+	protected void RenumberNpcs()
+	{
+		map<int, int> moved = new map<int, int>();
+		for (int i = 0; i < m_DB.Npcs.Count(); i++)
+		{
+			if (m_DB.Npcs[i].Id != i + 1)
+				moved.Set(m_DB.Npcs[i].Id, i + 1);
+		}
+		m_DB.NextNpcId = m_DB.Npcs.Count() + 1;
+		if (moved.Count() == 0)
+			return;
+		foreach (QuestNpc npc : m_DB.Npcs)
+		{
+			int newNpcId;
+			if (moved.Find(npc.Id, newNpcId))
+				npc.Id = newNpcId;
+		}
+		foreach (QuestDef q : m_DB.Quests)
+		{
+			q.NpcId = RenumberedNpc(moved, q.NpcId);
+			for (int o = 0; o < q.Objectives.Count(); o++)
+			{
+				array<string> words = QuestUtil.Words(q.Objectives[o]);
+				if (words.Count() >= 2 && words[0] == "talk" && QuestUtil.IsNumber(words[1]))
+				{
+					int talkTo = RenumberedNpc(moved, words[1].ToInt());
+					string talkLine = "talk " + talkTo + " " + QuestUtil.Rest(words, 2);
+					talkLine.TrimInPlace();
+					q.Objectives.Set(o, talkLine);
+				}
+			}
+		}
+		foreach (string talker, QuestTalkState st : m_Talks)
+			st.NpcId = RenumberedNpc(moved, st.NpcId);
+		// the players' «went through the conversation» marks, also of players who are away
+		string fileName;
+		FileAttr attr;
+		FindFileHandle found = FindFile(PLAYERS_DIR + "/*.json", fileName, attr, 0);
+		if (found)
+		{
+			bool more = true;
+			while (more)
+			{
+				if (fileName.Length() > 5)
+					Data(fileName.Substring(0, fileName.Length() - 5));
+				more = FindNextFile(found, fileName, attr);
+			}
+			CloseFindFile(found);
+		}
+		foreach (string sid, QuestPlayer data : m_Players)
+		{
+			array<int> talked = new array<int>();
+			foreach (int was : data.Talked)
+			{
+				int now = RenumberedNpc(moved, was);
+				if (now > 0 && now <= m_DB.Npcs.Count() && talked.Find(now) < 0)
+					talked.Insert(now);
+			}
+			data.Talked = talked;
+			MarkDirty(sid);
+		}
+		SaveDB();
+		SaveDirty();
+		Print("[Quest] quest givers renumbered 1.." + m_DB.Npcs.Count());
+	}
+
+	// the new number of a quest giver; 0 for one that is gone
+	protected int RenumberedNpc(map<int, int> moved, int id)
+	{
+		int to;
+		if (moved.Find(id, to))
+			return to;
+		foreach (QuestNpc npc : m_DB.Npcs)
+		{
+			if (npc.Id == id)
+				return id;
+		}
+		return 0;
 	}
 
 	protected void SaveDB()
@@ -1369,16 +1452,26 @@ class QuestServer
 			int delNpc;
 			if (!ctx.Read(delNpc))
 				return;
+			foreach (QuestNpc gone : m_DB.Npcs)
+				DespawnNpc(gone.Id);
 			for (int ni = m_DB.Npcs.Count() - 1; ni >= 0; ni--)
 			{
 				if (m_DB.Npcs[ni].Id == delNpc)
 					m_DB.Npcs.Remove(ni);
 			}
-			DespawnNpc(delNpc);
+			// his quests: no quest giver; a conversation with him ends
+			foreach (QuestDef orphan : m_DB.Quests)
+			{
+				if (orphan.NpcId == delNpc)
+					orphan.NpcId = 0;
+			}
+			RenumberNpcs();
+			foreach (QuestNpc stay : m_DB.Npcs)
+				SpawnNpc(stay);
 			SaveDB();
 			BroadcastNpcs();
 			SendAdminData(p);
-			AdminMsg(p, "Квестовик #" + delNpc + " удалён (его задания остались, назначьте им другого)");
+			AdminMsg(p, "Квестовик #" + delNpc + " удалён, остальные перенумерованы (его задания остались без квестовика)");
 			return;
 		}
 

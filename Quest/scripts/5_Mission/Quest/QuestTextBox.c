@@ -1,11 +1,14 @@
 // A text field whose text never runs out of its box: the engine's edit box does not scroll its text, so
-// its own text is hidden and the text is drawn over it, broken into lines that fit (the KPK does the same).
-// While typing, the line with the cursor | is shown (arrows, Home, End move it); the mouse wheel scrolls the lines.
+// its own text is hidden and the text is drawn over it, broken into lines that fit.
+// The cursor is a thin bar drawn at the letter it stands before (arrows, Home, End move it);
+// the mouse wheel over the box scrolls the lines. A static box only shows a text (labels, hints).
 class QuestTextBox
 {
 	Widget m_Root;
 	EditBoxWidget m_Input;
 	MultilineTextWidget m_View;
+	TextWidget m_Measure;
+	Widget m_CaretBar;
 	int m_Scroll;
 	string m_LastText = "#";
 	string m_Shown = "#";
@@ -14,17 +17,26 @@ class QuestTextBox
 	// where the engine's (hidden) cursor is, in letters: it cannot be asked, so it is followed: the arrows
 	// move it, typing puts it after what was typed / removed
 	int m_Caret = -1;
+	int m_LastCaret = -2;
 	bool m_WasFocused;
 	int m_HeldKey;
 	int m_HeldSince;
 	int m_LastRepeat;
-	// the engine does not always report the focus of a field inside a VPP window: the field clicked last
-	// counts as the one being typed in
+	// the engine does not report the focus of a field inside a VPP window: the field clicked last
+	// (or whose text changes) counts as the one being typed in
 	bool m_Active;
 	bool m_MouseWasDown;
-	// a text that is only shown (labels, hints): no input, transparent box, broken into lines to fit
+	// a text that is only shown: no input, transparent box
 	bool m_Static;
 	string m_StaticText;
+	// the wheel comes both as an event and from polling: one notch scrolls once
+	int m_LastWheel;
+	int m_LastScrollTime;
+	int m_LastScrollSource;
+	// the lines on screen and where each starts in the text (letters)
+	ref array<string> m_Lines = new array<string>();
+	ref array<int> m_Starts = new array<int>();
+	int m_WrapChars;
 
 	void QuestTextBox(Widget root)
 	{
@@ -33,8 +45,12 @@ class QuestTextBox
 			return;
 		m_Input = EditBoxWidget.Cast(root.FindAnyWidget("Input"));
 		m_View = MultilineTextWidget.Cast(root.FindAnyWidget("View"));
+		m_Measure = TextWidget.Cast(root.FindAnyWidget("Measure"));
+		m_CaretBar = root.FindAnyWidget("Caret");
 		if (m_Input)
 			m_Input.SetColor(ARGB(0, 0, 0, 0));
+		if (m_Measure)
+			m_Measure.SetColor(ARGB(0, 0, 0, 0));
 	}
 
 	void MakeStatic(string text)
@@ -70,19 +86,53 @@ class QuestTextBox
 		m_Shown = "#";
 	}
 
-	void Scroll(int lines)
+	// source 0: the wheel event of the window, 1: polled in Sync
+	void Scroll(int lines, int source = 0)
 	{
+		int now = GetGame().GetTime();
+		if (source != m_LastScrollSource && now - m_LastScrollTime < 80)
+			return;
+		m_LastScrollSource = source;
+		m_LastScrollTime = now;
 		m_Scroll += lines;
 		m_Shown = "#";
 	}
 
+	protected bool MouseOver()
+	{
+		int mx;
+		int my;
+		GetMousePos(mx, my);
+		float rx;
+		float ry;
+		float rw;
+		float rh;
+		m_Root.GetScreenPos(rx, ry);
+		m_Root.GetScreenSize(rw, rh);
+		return mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh;
+	}
+
 	void Sync()
 	{
-		if (!m_Input || !m_View || !m_Root || !m_Root.IsVisible())
+		if (!m_View || !m_Root || !m_Root.IsVisible())
+		{
+			ShowCaret(false);
 			return;
+		}
+		bool over = MouseOver();
+		int wheel = GetMouseState(MouseState.WHEEL);
+		if (over && wheel != 0 && wheel != m_LastWheel)
+		{
+			if (wheel > 0)
+				Scroll(-1, 1);
+			else
+				Scroll(1, 1);
+		}
+		m_LastWheel = wheel;
+
 		string text = m_StaticText;
 		bool focused = false;
-		if (!m_Static)
+		if (!m_Static && m_Input)
 		{
 			text = m_Input.GetText();
 			string cleaned = DropTornTail(text);
@@ -93,18 +143,7 @@ class QuestTextBox
 			}
 			bool down = (GetMouseState(MouseState.LEFT) & MB_PRESSED_MASK) != 0;
 			if (down && !m_MouseWasDown)
-			{
-				int mx;
-				int my;
-				GetMousePos(mx, my);
-				float rx;
-				float ry;
-				float rw;
-				float rh;
-				m_Root.GetScreenPos(rx, ry);
-				m_Root.GetScreenSize(rw, rh);
-				m_Active = mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh;
-			}
+				m_Active = over;
 			m_MouseWasDown = down;
 			if (m_LastText != "#" && text != m_LastText && !m_Active)
 				m_Active = true;
@@ -141,58 +180,105 @@ class QuestTextBox
 			visible = 1;
 		m_Visible = visible;
 
-		// the cursor is a marker letter put into the text before it is broken into lines
-		string marked = text;
-		if (focused)
-			marked = text.SubstringUtf8(0, m_Caret) + CARET + text.SubstringUtf8(m_Caret, len - m_Caret);
-		array<string> lines = Wrap(marked, chars);
-		m_LineCount = lines.Count();
-		int maxScroll = Math.Max(0, lines.Count() - visible);
+		bool textChanged = text != m_LastText;
+		if (textChanged || chars != m_WrapChars)
+		{
+			m_WrapChars = chars;
+			m_Lines.Clear();
+			m_Starts.Clear();
+			WrapInto(text, chars, m_Lines, m_Starts);
+		}
+		m_LineCount = m_Lines.Count();
+		int maxScroll = Math.Max(0, m_Lines.Count() - visible);
 		int caretLine = -1;
+		int caretCol = 0;
 		if (focused)
 		{
-			for (int cl = 0; cl < lines.Count(); cl++)
+			caretLine = 0;
+			for (int cl = 0; cl < m_Starts.Count(); cl++)
 			{
-				if (lines[cl].IndexOf(CARET) >= 0)
-				{
+				if (m_Starts[cl] <= m_Caret)
 					caretLine = cl;
-					string withBar = lines[cl];
-					withBar.Replace(CARET, "|");
-					lines.Set(cl, withBar);
-				}
 			}
+			if (caretLine < m_Starts.Count())
+				caretCol = m_Caret - m_Starts[caretLine];
+			if (caretLine < m_Lines.Count())
+				caretCol = Math.Clamp(caretCol, 0, m_Lines[caretLine].LengthUtf8());
 		}
-		if (text != m_LastText || focused)
+		// keep the line with the cursor in sight when the cursor moves or the text changes (the wheel is free)
+		if (focused && (textChanged || m_Caret != m_LastCaret))
 		{
-			// keep the line with the cursor in sight
-			if (caretLine >= 0)
-			{
-				if (caretLine < m_Scroll)
-					m_Scroll = caretLine;
-				else if (caretLine >= m_Scroll + visible)
-					m_Scroll = caretLine - visible + 1;
-			}
-			m_LastText = text;
+			if (caretLine < m_Scroll)
+				m_Scroll = caretLine;
+			else if (caretLine >= m_Scroll + visible)
+				m_Scroll = caretLine - visible + 1;
 		}
+		m_LastCaret = m_Caret;
+		m_LastText = text;
 		m_Scroll = Math.Clamp(m_Scroll, 0, maxScroll);
 
 		string shown = "";
-		int last = Math.Min(lines.Count(), m_Scroll + visible);
+		int last = Math.Min(m_Lines.Count(), m_Scroll + visible);
 		for (int i = m_Scroll; i < last; i++)
 		{
 			if (i > m_Scroll)
 				shown += "\n";
-			shown += lines[i];
+			shown += m_Lines[i];
 		}
-		if (last < lines.Count())
+		if (last < m_Lines.Count())
 			shown += " ...";
-		if (shown == m_Shown)
-			return;
-		m_Shown = shown;
-		m_View.SetText(shown);
+		if (shown != m_Shown)
+		{
+			m_Shown = shown;
+			m_View.SetText(shown);
+		}
+		PlaceCaret(focused, caretLine, caretCol, sh);
 	}
 
-	static const string CARET = "¦";
+	protected void ShowCaret(bool show)
+	{
+		if (m_CaretBar && m_CaretBar.IsVisible() != show)
+			m_CaretBar.Show(show);
+	}
+
+	// the bar before the letter the cursor stands at; it blinks
+	protected void PlaceCaret(bool focused, int caretLine, int caretCol, int sh)
+	{
+		if (!m_CaretBar)
+			return;
+		int row = caretLine - m_Scroll;
+		bool blinkOn = (GetGame().GetTime() / 530) % 2 == 0;
+		if (!focused || row < 0 || row >= m_Visible || !blinkOn)
+		{
+			ShowCaret(false);
+			return;
+		}
+		float lineH = 19.0 * sh / 1080.0;
+		float before = 0;
+		if (m_Measure && caretLine >= 0 && caretLine < m_Lines.Count() && caretCol > 0)
+		{
+			string part = m_Lines[caretLine].SubstringUtf8(0, caretCol);
+			// trailing spaces are not measured: a dot stands for each
+			string measured = part;
+			measured.Replace(" ", ".");
+			m_Measure.SetText(measured);
+			int tw;
+			int th;
+			m_Measure.GetTextSize(tw, th);
+			before = tw;
+			if (tw <= 0)
+				before = caretCol * 8.6 * sh / 1080.0;
+		}
+		float rx;
+		float ry;
+		float vx;
+		float vy;
+		m_Root.GetScreenPos(rx, ry);
+		m_View.GetScreenPos(vx, vy);
+		m_CaretBar.SetPos(vx - rx + before, vy - ry + row * lineH + 1);
+		m_CaretBar.SetSize(2, lineH - 2);
+		ShowCaret(true);
+	}
 
 	// where the cursor stands after the text changed: right after the part that differs
 	static int CaretAfterEdit(string before, string after)
@@ -289,51 +375,58 @@ class QuestTextBox
 		return text;
 	}
 
-	// lines of at most "chars" letters, broken at a space; a longer word is cut
-	// lines of the text (its own line breaks kept), each broken to fit
-	static array<string> Wrap(string text, int chars)
+	// lines of the text (its own line breaks kept), each broken to fit; starts: where each line begins (letters)
+	static void WrapInto(string text, int chars, array<string> lines, array<int> starts)
 	{
-		array<string> result = new array<string>();
-		array<string> paragraphs = new array<string>();
-		text.Split("\n", paragraphs);
-		if (paragraphs.Count() == 0)
-			paragraphs.Insert("");
-		foreach (string para : paragraphs)
+		int len = text.LengthUtf8();
+		int pos = 0;
+		int paraStart = 0;
+		while (pos <= len)
 		{
-			array<string> part = WrapLine(para, chars);
-			foreach (string partLine : part)
-				result.Insert(partLine);
-		}
-		return result;
-	}
-
-	static array<string> WrapLine(string text, int chars)
-	{
-		array<string> result = new array<string>();
-		string rest = text;
-		while (rest.LengthUtf8() > chars)
-		{
-			int cut = -1;
-			for (int k = chars; k > chars / 2; k--)
+			// one paragraph: up to the next line break or the end
+			int paraEnd = paraStart;
+			while (paraEnd < len && text.SubstringUtf8(paraEnd, 1) != "\n")
+				paraEnd++;
+			int lineStart = paraStart;
+			while (paraEnd - lineStart > chars)
 			{
-				if (rest.SubstringUtf8(k, 1) == " ")
+				int cut = -1;
+				for (int k = chars; k > chars / 2; k--)
 				{
-					cut = k;
-					break;
+					if (text.SubstringUtf8(lineStart + k, 1) == " ")
+					{
+						cut = k;
+						break;
+					}
+				}
+				if (cut < 0)
+				{
+					lines.Insert(text.SubstringUtf8(lineStart, chars));
+					starts.Insert(lineStart);
+					lineStart += chars;
+				}
+				else
+				{
+					lines.Insert(text.SubstringUtf8(lineStart, cut));
+					starts.Insert(lineStart);
+					lineStart += cut + 1;
 				}
 			}
-			if (cut < 0)
-			{
-				result.Insert(rest.SubstringUtf8(0, chars));
-				rest = rest.SubstringUtf8(chars, rest.LengthUtf8() - chars);
-			}
-			else
-			{
-				result.Insert(rest.SubstringUtf8(0, cut));
-				rest = rest.SubstringUtf8(cut + 1, rest.LengthUtf8() - cut - 1);
-			}
+			lines.Insert(text.SubstringUtf8(lineStart, paraEnd - lineStart));
+			starts.Insert(lineStart);
+			paraStart = paraEnd + 1;
+			pos = paraStart;
+			if (paraEnd >= len)
+				break;
 		}
-		result.Insert(rest);
-		return result;
+	}
+
+	// the lines alone
+	static array<string> Wrap(string text, int chars)
+	{
+		array<string> lines = new array<string>();
+		array<int> starts = new array<int>();
+		WrapInto(text, chars, lines, starts);
+		return lines;
 	}
 };

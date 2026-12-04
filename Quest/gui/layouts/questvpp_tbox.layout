@@ -40,5 +40,32 @@ PanelWidgetClass QuestVppTBox {
    "exact text size" 14
    wrap 0
   }
+  TextWidgetClass Measure {
+   visible 1
+   ignorepointer 1
+   color 1 1 1 0
+   position 0 0
+   size 4000 30
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   text ""
+   font "gui/fonts/sdf_MetronLight24"
+   "exact text" 1
+   "exact text size" 14
+  }
+  PanelWidgetClass Caret {
+   visible 0
+   ignorepointer 1
+   color 1 0.72 0.25 1
+   position 0 0
+   size 2 16
+   hexactpos 1
+   vexactpos 1
+   hexactsize 1
+   vexactsize 1
+   style VPPFill
+  }
  }
 }
