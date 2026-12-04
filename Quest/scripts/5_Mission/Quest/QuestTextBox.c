@@ -2,13 +2,16 @@
 // its own text is hidden and the text is drawn over it, broken into lines that fit.
 // The cursor is a thin bar drawn at the letter it stands before (arrows, Home, End move it);
 // the mouse wheel over the box scrolls the lines. A static box only shows a text (labels, hints).
-class QuestTextBox
+class QuestTextBox: Managed
 {
 	Widget m_Root;
 	EditBoxWidget m_Input;
 	MultilineTextWidget m_View;
-	TextWidget m_Measure;
-	Widget m_CaretBar;
+	// one cursor bar and one measuring text for all the fields of a window (the engine caps the widgets of
+	// all mods together): the window makes them and hands them over with SetShared
+	static Widget s_Caret;
+	static TextWidget s_Measure;
+	static QuestTextBox s_CaretOwner;
 	int m_Scroll;
 	string m_LastText = "#";
 	string m_Shown = "#";
@@ -45,12 +48,19 @@ class QuestTextBox
 			return;
 		m_Input = EditBoxWidget.Cast(root.FindAnyWidget("Input"));
 		m_View = MultilineTextWidget.Cast(root.FindAnyWidget("View"));
-		m_Measure = TextWidget.Cast(root.FindAnyWidget("Measure"));
-		m_CaretBar = root.FindAnyWidget("Caret");
 		if (m_Input)
 			m_Input.SetColor(ARGB(0, 0, 0, 0));
-		if (m_Measure)
-			m_Measure.SetColor(ARGB(0, 0, 0, 0));
+	}
+
+	static void SetShared(Widget caret, TextWidget measure)
+	{
+		s_Caret = caret;
+		s_Measure = measure;
+		s_CaretOwner = null;
+		if (s_Caret)
+			s_Caret.Show(false);
+		if (s_Measure)
+			s_Measure.SetColor(ARGB(0, 0, 0, 0));
 	}
 
 	void MakeStatic(string text)
@@ -264,14 +274,25 @@ class QuestTextBox
 
 	protected void ShowCaret(bool show)
 	{
-		if (m_CaretBar && m_CaretBar.IsVisible() != show)
-			m_CaretBar.Show(show);
+		if (!s_Caret)
+			return;
+		if (show)
+		{
+			s_CaretOwner = this;
+			if (!s_Caret.IsVisible())
+				s_Caret.Show(true);
+		}
+		else if (s_CaretOwner == this)
+		{
+			if (s_Caret.IsVisible())
+				s_Caret.Show(false);
+		}
 	}
 
 	// the bar before the letter the cursor stands at; it blinks
 	protected void PlaceCaret(bool focused, int caretLine, int caretCol, int sh)
 	{
-		if (!m_CaretBar)
+		if (!s_Caret)
 			return;
 		int row = caretLine - m_Scroll;
 		bool blinkOn = (GetGame().GetTime() / 530) % 2 == 0;
@@ -282,28 +303,31 @@ class QuestTextBox
 		}
 		float lineH = 19.0 * sh / 1080.0;
 		float before = 0;
-		if (m_Measure && caretLine >= 0 && caretLine < m_Lines.Count() && caretCol > 0)
+		if (s_Measure && caretLine >= 0 && caretLine < m_Lines.Count() && caretCol > 0)
 		{
 			string part = m_Lines[caretLine].SubstringUtf8(0, caretCol);
 			// trailing spaces are not measured: a dot stands for each
 			string measured = part;
 			measured.Replace(" ", ".");
-			m_Measure.SetText(measured);
+			s_Measure.SetText(measured);
 			int tw;
 			int th;
-			m_Measure.GetTextSize(tw, th);
+			s_Measure.GetTextSize(tw, th);
 			before = tw;
 			if (tw <= 0)
 				before = caretCol * 8.6 * sh / 1080.0;
 		}
-		float rx;
-		float ry;
+		// the bar lives in the window: its position is relative to its parent
+		float px = 0;
+		float py = 0;
+		Widget parent = s_Caret.GetParent();
+		if (parent)
+			parent.GetScreenPos(px, py);
 		float vx;
 		float vy;
-		m_Root.GetScreenPos(rx, ry);
 		m_View.GetScreenPos(vx, vy);
-		m_CaretBar.SetPos(vx - rx + before, vy - ry + row * lineH + 1);
-		m_CaretBar.SetSize(2, lineH - 2);
+		s_Caret.SetPos(vx - px + before, vy - py + row * lineH + 1);
+		s_Caret.SetSize(2, lineH - 2);
 		ShowCaret(true);
 	}
 

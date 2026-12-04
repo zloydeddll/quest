@@ -119,10 +119,14 @@ class MenuQuestAdmin extends AdminHudSubMenu
 	protected ButtonWidget m_BtnQLineDel;
 	protected ButtonWidget m_BtnPointHere;
 	protected ButtonWidget m_BtnItemInHands;
-	protected QuestTextBox m_QuestHelp;
+	protected MultilineTextWidget m_QuestHelp;
 
 	// text fields that keep long text inside the box (QuestTextBox)
 	protected ref array<ref QuestTextBox> m_Boxes = new array<ref QuestTextBox>();
+	protected ref array<int> m_BoxTabs = new array<int>();
+	protected int m_Built = -1;               // the tab whose widgets exist
+	protected ref QuestNpc m_NpcDraft;        // the quest giver fields while their tab is closed
+	protected ref QuestDef m_QuestDraft;      // the quest fields while their tab is closed
 
 	// moving the selected quest giver by sliders, up to 5 m on each axis (applied when the mouse is released)
 	protected static const float SLIDE_MAX = 5.0;
@@ -141,6 +145,13 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		m_TitlePanel = M_SUB_WIDGET.FindAnyWidget("Header");
 		m_closeButton = ButtonWidget.Cast(M_SUB_WIDGET.FindAnyWidget("BtnClose"));
 		m_Content = M_SUB_WIDGET.FindAnyWidget("Content");
+		// one cursor bar and one measuring text shared by all the text fields of the window
+		if (m_Content)
+		{
+			Widget sharedCaret = GetGame().GetWorkspace().CreateWidgets(DIR + "questvpp_caret.layout", m_Content);
+			TextWidget sharedMeasure = TextWidget.Cast(GetGame().GetWorkspace().CreateWidgets(DIR + "questvpp_measure.layout", m_Content));
+			QuestTextBox.SetShared(sharedCaret, sharedMeasure);
+		}
 		// the lists of the window layout are taken before anything else is added to the window
 		if (m_Content)
 		{
@@ -160,9 +171,13 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		if (m_Status)
 			m_Status.SetColor(ARGB(255, 233, 163, 61));
 
-		BuildNpcTab();
-		BuildTalkTab();
-		BuildQuestTab();
+		// the lists live in the window layout and stay; the other widgets of a tab exist only while it is open
+		// (the engine caps the widgets of all mods together: three tabs at once were too many)
+		m_NpcList = ListWidget("ListNpcs");
+		m_NodeList = ListWidget("ListNpcLines");
+		m_AnsList = ListWidget("ListAnswers");
+		m_QuestList = ListWidget("ListQuests");
+		m_QuestLinesList = ListWidget("ListQuestLines");
 		ShowTab(TAB_NPC);
 		if (!m_NpcList || !m_QuestList || !m_NodeList || !m_AnsList || !m_QuestLinesList)
 		{
@@ -173,7 +188,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		ClearNpcFields();
 		ClearQuestFields();
 		m_Init = true;
-		Print("[Quest] Quests window ready (v3: 3 tabs, labels in text boxes)");
+		Print("[Quest] Quests window ready (v4: tabs built on demand)");
 		QuestClient.AdminRequest();
 	}
 
@@ -215,35 +230,20 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		return wd;
 	}
 
-	// labels and hints are drawn by the text field layout (questvpp_tbox) with the input hidden:
-	// widgets loaded from the small text-only layouts came out as empty boxes on some clients
-	protected QuestTextBox MkStatic(int tab, string text, float x, float y, float w, float h)
-	{
-		Widget root = Make(tab, "questvpp_tbox.layout", x, y, w, h);
-		if (!root)
-			return null;
-		QuestTextBox box = new QuestTextBox(root);
-		box.MakeStatic(text);
-		return box;
-	}
-
-	// one line of text (SetText / SetColor on the result)
 	protected TextWidget MkLabel(int tab, string text, float x, float y, float w, float h)
 	{
-		QuestTextBox box = MkStatic(tab, text, x, y, w, h);
-		if (!box || !box.m_View)
-			return null;
-		box.m_View.SetPos(0.02, 0.18);
-		return box.m_View;
+		TextWidget t = TextWidget.Cast(Make(tab, "questvpp_label.layout", x, y, w, h));
+		if (t)
+			t.SetText(text);
+		return t;
 	}
 
-	// a hint broken into lines to fit (the wheel scrolls it); its text is changed by SetStatic
-	protected QuestTextBox MkText(int tab, string text, float x, float y, float w, float h)
+	protected MultilineTextWidget MkText(int tab, string text, float x, float y, float w, float h)
 	{
-		QuestTextBox box = MkStatic(tab, text, x, y, w, h);
-		if (box)
-			m_Boxes.Insert(box);
-		return box;
+		MultilineTextWidget t = MultilineTextWidget.Cast(Make(tab, "questvpp_mtext.layout", x, y, w, h));
+		if (t)
+			t.SetText(text);
+		return t;
 	}
 
 	protected EditBoxWidget MkEdit(int tab, float x, float y, float w, float h)
@@ -261,6 +261,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		if (!box.m_Input)
 			return null;
 		m_Boxes.Insert(box);
+		m_BoxTabs.Insert(tab);
 		return box.m_Input;
 	}
 
@@ -337,6 +338,12 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		int mx;
 		int my;
 		GetMousePos(mx, my);
+		if (m_SlideTracks.Count() < 3)
+		{
+			m_DragAxis = -1;
+			m_MouseWasDown = down;
+			return;
+		}
 		if (down && !m_MouseWasDown && m_Tab == TAB_NPC && m_NpcSelId > 0)
 		{
 			for (int a = 0; a < 3; a++)
@@ -421,21 +428,31 @@ class MenuQuestAdmin extends AdminHudSubMenu
 	}
 
 	// the lists live in questvpp_window.layout itself
-	protected TextListboxWidget MkList(int tab, string name, float x, float y, float w, float h)
+	// a list of the window layout (or, when this build's layout lacks it, a list of its own, made once)
+	protected TextListboxWidget ListWidget(string name)
 	{
+		TextListboxWidget list;
+		if (m_Lists.Find(name, list) && list)
+			return list;
 		if (!m_Content)
 			return null;
-		TextListboxWidget list;
-		if (!m_Lists.Find(name, list) || !list)
-			list = TextListboxWidget.Cast(m_Content.FindAnyWidget(name));
+		list = TextListboxWidget.Cast(m_Content.FindAnyWidget(name));
 		if (!list)
 		{
-			// not in the window layout of this build: a list of its own
 			list = TextListboxWidget.Cast(GetGame().GetWorkspace().CreateWidgets(DIR + "questvpp_list.layout", m_Content));
 			Print("[Quest] Quests window: list " + name + " not in questvpp_window.layout, created separately: " + Has(list));
-			if (!list)
-				return null;
 		}
+		if (list)
+			list.Show(false);
+		m_Lists.Set(name, list);
+		return list;
+	}
+
+	protected TextListboxWidget MkList(int tab, string name, float x, float y, float w, float h)
+	{
+		TextListboxWidget list = ListWidget(name);
+		if (!list)
+			return null;
 		list.SetPos(x, y);
 		list.SetSize(w, h);
 		list.Show(true);
@@ -444,13 +461,20 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		return list;
 	}
 
+	protected bool IsList(Widget w)
+	{
+		foreach (string ln, TextListboxWidget lw : m_Lists)
+		{
+			if (lw == w)
+				return true;
+		}
+		return false;
+	}
+
 	protected void SetText(ButtonWidget b, string text)
 	{
-		if (!b)
-			return;
-		TextWidget t = TextWidget.Cast(b.FindAnyWidget("Label"));
-		if (t)
-			t.SetText(text);
+		if (b)
+			b.SetText(text);
 	}
 
 	protected void SetEdit(EditBoxWidget e, string text)
@@ -501,6 +525,19 @@ class MenuQuestAdmin extends AdminHudSubMenu
 
 	protected void ShowTab(int tab)
 	{
+		if (m_Built != tab)
+		{
+			LeaveTab(m_Built);
+			DestroyTab(m_Built);
+			m_Built = tab;
+			if (tab == TAB_NPC)
+				BuildNpcTab();
+			else if (tab == TAB_TALK)
+				BuildTalkTab();
+			else
+				BuildQuestTab();
+			EnterTab(tab);
+		}
 		m_Tab = tab;
 		foreach (Widget wn : m_TabNpc)
 		{
@@ -520,6 +557,140 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		UpdateHeaders();
 		if (tab == TAB_QUEST)
 			FillQuestList();
+	}
+
+	// what was typed in a tab is kept while it is closed
+	protected void LeaveTab(int tab)
+	{
+		if (tab == TAB_NPC && m_EdNpcName && m_NpcSelId > 0)
+			m_NpcDraft = NpcFromFields();
+		else if (tab == TAB_TALK)
+			StoreNodeText();
+		else if (tab == TAB_QUEST && m_EdTitle)
+			m_QuestDraft = QuestFromFields();
+	}
+
+	protected void EnterTab(int tab)
+	{
+		if (tab == TAB_NPC)
+		{
+			QuestNpc shownNpc = SelectedNpc();
+			if (m_NpcDraft && m_NpcDraft.Id == m_NpcSelId)
+				shownNpc = m_NpcDraft;
+			if (shownNpc)
+				FillNpcEdits(shownNpc);
+			else
+				FillNpcEdits(new QuestNpc());
+			m_NpcDraft = null;
+			for (int ax = 0; ax < 3; ax++)
+				UpdateSlider(ax);
+		}
+		else if (tab == TAB_TALK)
+		{
+			FillTalk();
+		}
+		else
+		{
+			QuestDef shownQ = SelectedQuest();
+			if (m_QuestDraft && m_QuestDraft.Id == m_QuestSelId)
+				shownQ = m_QuestDraft;
+			FillQuestEdits(shownQ);
+			m_QuestDraft = null;
+			UpdateQuestButtons();
+			SetLinesMode(m_LinesMode);
+			FillQuestList();
+		}
+	}
+
+	protected void DestroyTab(int tab)
+	{
+		if (tab < 0)
+			return;
+		if (QuestTextBox.s_Caret)
+			QuestTextBox.s_Caret.Show(false);
+		array<Widget> widgets = TabWidgets(tab);
+		foreach (Widget gone : widgets)
+		{
+			if (!gone)
+				continue;
+			if (IsList(gone))
+				gone.Show(false);
+			else
+				gone.Unlink();
+		}
+		widgets.Clear();
+		for (int b = m_Boxes.Count() - 1; b >= 0; b--)
+		{
+			if (m_BoxTabs[b] == tab)
+			{
+				m_Boxes.Remove(b);
+				m_BoxTabs.Remove(b);
+			}
+		}
+		if (tab == TAB_NPC)
+		{
+			m_SlideTracks.Clear();
+			m_SlideKnobs.Clear();
+			m_SlideLabels.Clear();
+			m_DragAxis = -1;
+			m_BtnNewSurvivor = null;
+			m_BtnNewArea = null;
+			m_BtnNpcRefresh = null;
+			m_EdNpcName = null;
+			m_BtnNpcKind = null;
+			m_EdNpcClass = null;
+			m_EdNpcGear = null;
+			m_EdNpcRadius = null;
+			m_EdNpcScale = null;
+			m_EdNpcHeight = null;
+			m_EdNpcYaw = null;
+			m_BtnYawMine = null;
+			m_BtnYawFace = null;
+			m_BtnNpcSave = null;
+			m_BtnNpcMove = null;
+			m_BtnNpcDelete = null;
+		}
+		else if (tab == TAB_TALK)
+		{
+			m_TalkHeader = null;
+			m_BtnNodeNew = null;
+			m_BtnNodeDel = null;
+			m_BtnRepeatTalk = null;
+			m_BtnTalkSave = null;
+			m_EdNodeText = null;
+			m_EdAnswer = null;
+			m_BtnAnsNext = null;
+			m_BtnAnsQuest = null;
+			m_BtnAnsAdd = null;
+			m_BtnAnsSet = null;
+			m_BtnAnsDel = null;
+		}
+		else
+		{
+			m_QuestHeader = null;
+			m_BtnNewQuest = null;
+			m_BtnQuestRefresh = null;
+			m_EdTitle = null;
+			m_BtnQuestNpc = null;
+			m_BtnRequires = null;
+			m_BtnRepeat = null;
+			m_EdAsk = null;
+			m_EdOffer = null;
+			m_EdAccept = null;
+			m_EdProgress = null;
+			m_EdDone = null;
+			m_BtnQuestSave = null;
+			m_BtnQuestDelete = null;
+			m_BtnModeObj = null;
+			m_BtnModeRew = null;
+			m_EdQuestLine = null;
+			m_BtnQLineAdd = null;
+			m_BtnQLineSet = null;
+			m_BtnQLineDel = null;
+			m_BtnPointHere = null;
+			m_BtnItemInHands = null;
+			m_QuestHelp = null;
+		}
 	}
 
 	// «Разговор» and «Задания» belong to the quest giver selected on the first tab
@@ -636,16 +807,18 @@ class MenuQuestAdmin extends AdminHudSubMenu
 	protected void ClearNpcFields()
 	{
 		m_NpcSelId = 0;
+		m_NpcDraft = null;
 		ResetSliders();
-		m_NpcKind = QuestNpcKind.SURVIVOR;
-		SetText(m_BtnNpcKind, KindText(m_NpcKind));
-		SetEdit(m_EdNpcName, "");
-		SetEdit(m_EdNpcClass, "SurvivorM_Mirek");
-		SetEdit(m_EdNpcGear, "");
-		SetEdit(m_EdNpcRadius, "3");
-		SetEdit(m_EdNpcScale, "1");
-		SetEdit(m_EdNpcHeight, "0");
-		SetEdit(m_EdNpcYaw, "0");
+		QuestNpc blank = new QuestNpc();
+		blank.Kind = QuestNpcKind.SURVIVOR;
+		blank.Name = "";
+		blank.ClassName = "SurvivorM_Mirek";
+		blank.Gear = "";
+		blank.Radius = 3;
+		blank.Scale = 1;
+		blank.Height = 0;
+		blank.Yaw = 0;
+		FillNpcEdits(blank);
 		m_Nodes.Clear();
 		m_RepeatTalk = false;
 		m_NodeSelId = 0;
@@ -661,16 +834,9 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			return;
 		}
 		m_NpcSelId = n.Id;
+		m_NpcDraft = null;
 		ResetSliders();
-		m_NpcKind = n.Kind;
-		SetText(m_BtnNpcKind, KindText(m_NpcKind));
-		SetEdit(m_EdNpcName, n.Name);
-		SetEdit(m_EdNpcClass, n.ClassName);
-		SetEdit(m_EdNpcGear, n.Gear);
-		SetEdit(m_EdNpcRadius, Fmt(n.Radius));
-		SetEdit(m_EdNpcScale, Fmt(n.Scale));
-		SetEdit(m_EdNpcHeight, Fmt(n.Height));
-		SetEdit(m_EdNpcYaw, Math.Round(n.Yaw).ToString());
+		FillNpcEdits(n);
 		// a copy of the conversation: edited here, sent with «Сохранить»
 		int keepNode = m_NodeSelId;
 		m_Nodes.Clear();
@@ -696,6 +862,20 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		UpdateHeaders();
 	}
 
+	// the quest giver fields (their tab may be closed: then what they held)
+	protected void FillNpcEdits(QuestNpc n)
+	{
+		m_NpcKind = n.Kind;
+		SetText(m_BtnNpcKind, KindText(m_NpcKind));
+		SetEdit(m_EdNpcName, n.Name);
+		SetEdit(m_EdNpcClass, n.ClassName);
+		SetEdit(m_EdNpcGear, n.Gear);
+		SetEdit(m_EdNpcRadius, Fmt(n.Radius));
+		SetEdit(m_EdNpcScale, Fmt(n.Scale));
+		SetEdit(m_EdNpcHeight, Fmt(n.Height));
+		SetEdit(m_EdNpcYaw, Math.Round(n.Yaw).ToString());
+	}
+
 	protected QuestNpc NpcFromFields()
 	{
 		QuestNpc n = new QuestNpc();
@@ -703,6 +883,26 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		n.Id = m_NpcSelId;
 		if (old)
 			n.Pos = old.Pos;
+		if (!m_EdNpcName)
+		{
+			// the tab is closed: the values kept from it, or the saved ones
+			QuestNpc src = old;
+			if (m_NpcDraft && m_NpcDraft.Id == m_NpcSelId)
+				src = m_NpcDraft;
+			if (src)
+			{
+				n.Name = src.Name;
+				n.Kind = src.Kind;
+				n.ClassName = src.ClassName;
+				n.Gear = src.Gear;
+				n.Radius = src.Radius;
+				n.Scale = src.Scale;
+				n.Height = src.Height;
+				n.Yaw = src.Yaw;
+			}
+			AddTalkTo(n);
+			return n;
+		}
 		n.Name = Val(m_EdNpcName);
 		if (n.Name == "")
 			n.Name = "Квестовик";
@@ -715,6 +915,12 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		n.Scale = Num(m_EdNpcScale, 1);
 		n.Height = Num(m_EdNpcHeight, 0);
 		n.Yaw = Num(m_EdNpcYaw, 0);
+		AddTalkTo(n);
+		return n;
+	}
+
+	protected void AddTalkTo(QuestNpc n)
+	{
 		StoreNodeText();
 		foreach (QuestNode node : m_Nodes)
 			n.Nodes.Insert(CopyNode(node));
@@ -722,7 +928,6 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		n.Greeting = "Здравствуй, сталкер. Чего хотел?";
 		if (n.Nodes.Count() > 0 && n.Nodes[0].Text != "")
 			n.Greeting = n.Nodes[0].Text;
-		return n;
 	}
 
 	protected float MyYaw()
@@ -1164,7 +1369,6 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		m_BtnPointHere = MkButton(T, "Точка: где я стою", rx, 0.636, hw, h);
 		m_BtnItemInHands = MkButton(T, "Предмет в руках", rx + hw + 0.005, 0.636, hw, h);
 		m_QuestHelp = MkText(T, "", rx, 0.7, rw, 0.27);
-		SetLinesMode(0);
 	}
 
 	protected QuestDef SelectedQuest()
@@ -1242,16 +1446,33 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			m_QuestNpcId = QuestClient.s_AdminNpcs[0].Id;
 		m_Requires = 0;
 		m_Repeat = false;
-		SetEdit(m_EdTitle, "");
-		SetEdit(m_EdAsk, "");
-		SetEdit(m_EdOffer, "");
-		SetEdit(m_EdAccept, "");
-		SetEdit(m_EdProgress, "");
-		SetEdit(m_EdDone, "");
+		m_QuestDraft = null;
+		FillQuestEdits(null);
 		m_Objectives.Clear();
 		m_Rewards.Clear();
 		UpdateQuestButtons();
 		FillQuestLines();
+	}
+
+	// the text fields of the quest tab (null = empty)
+	protected void FillQuestEdits(QuestDef q)
+	{
+		if (!q)
+		{
+			SetEdit(m_EdTitle, "");
+			SetEdit(m_EdAsk, "");
+			SetEdit(m_EdOffer, "");
+			SetEdit(m_EdAccept, "");
+			SetEdit(m_EdProgress, "");
+			SetEdit(m_EdDone, "");
+			return;
+		}
+		SetEdit(m_EdTitle, q.Title);
+		SetEdit(m_EdAsk, q.Ask);
+		SetEdit(m_EdOffer, q.Offer);
+		SetEdit(m_EdAccept, q.Accept);
+		SetEdit(m_EdProgress, q.Progress);
+		SetEdit(m_EdDone, q.Done);
 	}
 
 	protected void LoadQuestFields(QuestDef q)
@@ -1265,12 +1486,8 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		m_QuestNpcId = q.NpcId;
 		m_Requires = q.Requires;
 		m_Repeat = q.Repeatable;
-		SetEdit(m_EdTitle, q.Title);
-		SetEdit(m_EdAsk, q.Ask);
-		SetEdit(m_EdOffer, q.Offer);
-		SetEdit(m_EdAccept, q.Accept);
-		SetEdit(m_EdProgress, q.Progress);
-		SetEdit(m_EdDone, q.Done);
+		m_QuestDraft = null;
+		FillQuestEdits(q);
 		m_Objectives.Clear();
 		foreach (string ol : q.Objectives)
 			m_Objectives.Insert(ol);
@@ -1296,14 +1513,14 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			SetText(m_BtnModeObj, "> Условия <");
 			SetText(m_BtnModeRew, "Награды");
 			if (m_QuestHelp)
-				m_QuestHelp.SetStatic("Условия, по строке на каждое:\nitem КЛАСС 15 take — 15 шт. в инвентаре или руках (take = заберут при сдаче)\nvisit X Y Z 50 Название — прийти в точку (радиус 50 м; X Y Z как в VPP)\nkill ZombieBase 10 — убить (AnimalBase — животные, SurvivorBase — люди, или класс)\ntalk 3 — поговорить с квестовиком #3");
+				m_QuestHelp.SetText("Условия, по строке на каждое:\nitem КЛАСС 15 take — 15 шт. в инвентаре или руках (take = заберут при сдаче)\nvisit X Y Z 50 Название — прийти в точку (радиус 50 м; X Y Z как в VPP)\nkill ZombieBase 10 — убить (AnimalBase — животные, SurvivorBase — люди, или класс)\ntalk 3 — поговорить с квестовиком #3");
 		}
 		else
 		{
 			SetText(m_BtnModeObj, "Условия");
 			SetText(m_BtnModeRew, "> Награды <");
 			if (m_QuestHelp)
-				m_QuestHelp.SetStatic("Награды, по строке на каждую:\nitem КЛАСС 2 — предмет (патроны и стаки: число = количество)\ninfo текст — информация: игрок увидит её при сдаче и в КПК (например, координаты тайника)\n\nКлассы — любые, из любых модов.");
+				m_QuestHelp.SetText("Награды, по строке на каждую:\nitem КЛАСС 2 — предмет (патроны и стаки: число = количество)\ninfo текст — информация: игрок увидит её при сдаче и в КПК (например, координаты тайника)\n\nКлассы — любые, из любых модов.");
 		}
 		FillQuestLines();
 	}
@@ -1380,11 +1597,53 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			QuestClient.AdminRequest();
 	}
 
+
+	// ---- moving the window by its header (own dragging: the engine's drag left a ghost of the header)
+	protected bool m_WinDrag;
+	protected bool m_WinMouseWas;
+	protected int m_WinDragX;
+	protected int m_WinDragY;
+	protected float m_WinStartX;
+	protected float m_WinStartY;
+
+	protected void UpdateWindowDrag()
+	{
+		if (!M_SUB_WIDGET || !m_TitlePanel)
+			return;
+		bool down = (GetMouseState(MouseState.LEFT) & MB_PRESSED_MASK) != 0;
+		int mx;
+		int my;
+		GetMousePos(mx, my);
+		if (down && !m_WinMouseWas)
+		{
+			float hx;
+			float hy;
+			float hw;
+			float hh;
+			m_TitlePanel.GetScreenPos(hx, hy);
+			m_TitlePanel.GetScreenSize(hw, hh);
+			// the close button at the right end is not a handle
+			if (mx >= hx && mx <= hx + hw - 40 && my >= hy && my <= hy + hh)
+			{
+				m_WinDrag = true;
+				m_WinDragX = mx;
+				m_WinDragY = my;
+				M_SUB_WIDGET.GetPos(m_WinStartX, m_WinStartY);
+			}
+		}
+		if (!down)
+			m_WinDrag = false;
+		if (m_WinDrag)
+			M_SUB_WIDGET.SetPos(m_WinStartX + mx - m_WinDragX, m_WinStartY + my - m_WinDragY);
+		m_WinMouseWas = down;
+	}
+
 	override void OnUpdate(float timeslice)
 	{
 		super.OnUpdate(timeslice);
 		if (!m_Init || !IsSubMenuVisible())
 			return;
+		UpdateWindowDrag();
 		foreach (QuestTextBox box : m_Boxes)
 			box.Sync();
 		UpdateDrag();

@@ -106,6 +106,19 @@ class QuestServer
 			return;
 		}
 		m_DB = loaded;
+		bool emptyLoad = (!loaded.Npcs || loaded.Npcs.Count() == 0) && (!loaded.Quests || loaded.Quests.Count() == 0);
+		if (emptyLoad && text.Length() > 200)
+		{
+			// the file has text but nothing came out of it: keep it aside before anything is saved over it
+			string aside = DIR + "/quests_unreadable_" + GetGame().GetTime() + ".json";
+			CopyFile(FILE, aside);
+			Print("[Quest] !!! quests.json has " + text.Length() + " bytes but no quest givers / quests were read; a copy: " + aside);
+		}
+		else if (!emptyLoad)
+		{
+			// the last file that loaded with something in it
+			CopyFile(FILE, DIR + "/quests_backup.json");
+		}
 		if (!m_DB.Npcs)
 			m_DB.Npcs = new array<ref QuestNpc>();
 		if (!m_DB.Quests)
