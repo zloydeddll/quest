@@ -124,6 +124,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 	// text fields that keep long text inside the box (QuestTextBox)
 	protected ref array<ref QuestTextBox> m_Boxes = new array<ref QuestTextBox>();
 	protected ref array<int> m_BoxTabs = new array<int>();
+	protected bool m_WinWasShown;
 	protected int m_Built = -1;               // the tab whose widgets exist
 	protected ref QuestNpc m_NpcDraft;        // the quest giver fields while their tab is closed
 	protected ref QuestDef m_QuestDraft;      // the quest fields while their tab is closed
@@ -1644,8 +1645,27 @@ class MenuQuestAdmin extends AdminHudSubMenu
 	override void OnUpdate(float timeslice)
 	{
 		super.OnUpdate(timeslice);
-		if (!m_Init || !IsSubMenuVisible())
+		if (!m_Init)
 			return;
+		bool winShown = IsSubMenuVisible();
+		// a hidden window gives its widgets back (other mods' windows need them), an opened one builds its tab again
+		if (!winShown)
+		{
+			if (m_WinWasShown && m_Built >= 0)
+			{
+				LeaveTab(m_Built);
+				DestroyTab(m_Built);
+				m_Built = -1;
+			}
+			m_WinWasShown = false;
+			return;
+		}
+		if (!m_WinWasShown)
+		{
+			m_WinWasShown = true;
+			if (m_Built != m_Tab)
+				ShowTab(m_Tab);
+		}
 		UpdateWindowDrag();
 		foreach (QuestTextBox box : m_Boxes)
 			box.Sync();
