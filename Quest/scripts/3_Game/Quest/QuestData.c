@@ -30,6 +30,23 @@ class QuestNpcKind
 	static const int AREA = 1;          // just a place: «Talk» appears inside the radius
 };
 
+// The conversation of a quest giver is a tree of lines: he says Text, the player picks one of the Answers.
+// An answer leads to another line (Next) and / or offers a quest (QuestId). A line with no answers ends the
+// conversation: then the quests not tied to any answer, the quests to hand in and «До встречи» are shown.
+class QuestAnswer
+{
+	string Text;                 // what the player says
+	int Next;                    // the line the quest giver says next (0 = the conversation ends)
+	int QuestId;                 // the quest offered after this answer (0 = none)
+};
+
+class QuestNode
+{
+	int Id;                      // 1 = the first line (the greeting)
+	string Text;
+	ref array<ref QuestAnswer> Answers = new array<ref QuestAnswer>();
+};
+
 // A quest giver.
 class QuestNpc
 {
@@ -44,7 +61,10 @@ class QuestNpc
 	float Scale = 1;                     // size
 	float Radius = 3;                    // AREA: the area; SURVIVOR: how close one must come to talk
 	string Greeting = "Здравствуй, сталкер. Чего хотел?";
-	ref array<string> Talk = new array<string>();   // free talk: "question of the player | answer of the quest giver"
+	ref array<string> Talk = new array<string>();   // the older linear talk ("answer | next line"): turned into Nodes on load
+	ref array<ref QuestNode> Nodes = new array<ref QuestNode>();
+	bool RepeatTalk;                     // true: the conversation starts from the beginning every time;
+	                                     // false: once gone through, the quest giver goes straight to the quests
 };
 
 class QuestObjType
@@ -216,6 +236,85 @@ class QuestPlayer
 
 class QuestUtil
 {
+	static QuestNode FindNode(QuestNpc n, int id)
+	{
+		foreach (QuestNode node : n.Nodes)
+		{
+			if (node.Id == id)
+				return node;
+		}
+		return null;
+	}
+
+	// the first line: id 1, or the first one in the list
+	static QuestNode FirstNode(QuestNpc n)
+	{
+		QuestNode first = FindNode(n, 1);
+		if (!first && n.Nodes.Count() > 0)
+			first = n.Nodes[0];
+		return first;
+	}
+
+	static int NextNodeId(QuestNpc n)
+	{
+		int top = 0;
+		foreach (QuestNode node : n.Nodes)
+			top = Math.Max(top, node.Id);
+		return top + 1;
+	}
+
+	// is the quest offered by some answer of this quest giver?
+	static bool QuestInTree(QuestNpc n, int questId)
+	{
+		foreach (QuestNode node : n.Nodes)
+		{
+			foreach (QuestAnswer a : node.Answers)
+			{
+				if (a.QuestId == questId)
+					return true;
+			}
+		}
+		return false;
+	}
+
+	// the older linear talk -> lines: greeting, then each "answer | next line" is one step
+	static void MakeNodes(QuestNpc n)
+	{
+		if (!n.Nodes)
+			n.Nodes = new array<ref QuestNode>();
+		if (!n.Talk)
+			n.Talk = new array<string>();
+		if (n.Nodes.Count() > 0)
+		{
+			foreach (QuestNode fix : n.Nodes)
+			{
+				if (!fix.Answers)
+					fix.Answers = new array<ref QuestAnswer>();
+			}
+			return;
+		}
+		QuestNode current = new QuestNode();
+		current.Id = 1;
+		current.Text = n.Greeting;
+		n.Nodes.Insert(current);
+		foreach (string line : n.Talk)
+		{
+			string question;
+			string answer;
+			SplitTalk(line, question, answer);
+			QuestNode nextLine = new QuestNode();
+			nextLine.Id = n.Nodes.Count() + 1;
+			nextLine.Text = answer;
+			QuestAnswer step = new QuestAnswer();
+			step.Text = question;
+			step.Next = nextLine.Id;
+			current.Answers.Insert(step);
+			n.Nodes.Insert(nextLine);
+			current = nextLine;
+		}
+		n.Talk.Clear();
+	}
+
 	// words split by spaces / tabs, empty ones dropped
 	static array<string> Words(string line)
 	{
@@ -373,7 +472,20 @@ class QuestUtil
 		ctx.Write(n.Scale);
 		ctx.Write(n.Radius);
 		WriteText(ctx, n.Greeting);
-		ctx.Write(n.Talk);
+		ctx.Write(n.RepeatTalk);
+		ctx.Write(n.Nodes.Count());
+		foreach (QuestNode node : n.Nodes)
+		{
+			ctx.Write(node.Id);
+			WriteText(ctx, node.Text);
+			ctx.Write(node.Answers.Count());
+			foreach (QuestAnswer a : node.Answers)
+			{
+				WriteText(ctx, a.Text);
+				ctx.Write(a.Next);
+				ctx.Write(a.QuestId);
+			}
+		}
 	}
 
 	static QuestNpc ReadNpc(ParamsReadContext ctx)
@@ -383,8 +495,26 @@ class QuestUtil
 			return null;
 		if (!ctx.Read(n.Pos) || !ctx.Read(n.Yaw) || !ctx.Read(n.Height) || !ctx.Read(n.Scale) || !ctx.Read(n.Radius))
 			return null;
-		if (!ReadText(ctx, n.Greeting) || !ctx.Read(n.Talk))
+		if (!ReadText(ctx, n.Greeting) || !ctx.Read(n.RepeatTalk))
 			return null;
+		int nodeCount;
+		if (!ctx.Read(nodeCount) || nodeCount < 0 || nodeCount > 500)
+			return null;
+		for (int i = 0; i < nodeCount; i++)
+		{
+			QuestNode node = new QuestNode();
+			int answerCount;
+			if (!ctx.Read(node.Id) || !ReadText(ctx, node.Text) || !ctx.Read(answerCount) || answerCount < 0 || answerCount > 50)
+				return null;
+			for (int k = 0; k < answerCount; k++)
+			{
+				QuestAnswer a = new QuestAnswer();
+				if (!ReadText(ctx, a.Text) || !ctx.Read(a.Next) || !ctx.Read(a.QuestId))
+					return null;
+				node.Answers.Insert(a);
+			}
+			n.Nodes.Insert(node);
+		}
 		return n;
 	}
 

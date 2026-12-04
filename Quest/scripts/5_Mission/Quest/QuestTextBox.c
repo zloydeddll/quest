@@ -18,6 +18,10 @@ class QuestTextBox
 	int m_HeldKey;
 	int m_HeldSince;
 	int m_LastRepeat;
+	// the engine does not always report the focus of a field inside a VPP window: the field clicked last
+	// counts as the one being typed in
+	bool m_Active;
+	bool m_MouseWasDown;
 
 	void QuestTextBox(Widget root)
 	{
@@ -59,7 +63,24 @@ class QuestTextBox
 			m_Input.SetText(cleaned);
 			text = cleaned;
 		}
-		bool focused = GetFocus() == m_Input;
+		bool down = (GetMouseState(MouseState.LEFT) & MB_PRESSED_MASK) != 0;
+		if (down && !m_MouseWasDown)
+		{
+			int mx;
+			int my;
+			GetMousePos(mx, my);
+			float rx;
+			float ry;
+			float rw;
+			float rh;
+			m_Root.GetScreenPos(rx, ry);
+			m_Root.GetScreenSize(rw, rh);
+			m_Active = mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh;
+		}
+		m_MouseWasDown = down;
+		if (m_LastText != "#" && text != m_LastText && !m_Active)
+			m_Active = true;
+		bool focused = GetFocus() == m_Input || m_Active;
 		int len = text.LengthUtf8();
 		if (focused && !m_WasFocused)
 			m_Caret = len;

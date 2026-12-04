@@ -2,13 +2,15 @@
 
 class QuestTalkKind
 {
-	static const int CUSTOM = 0;     // a step of the conversation (QuestNpc.Talk, in order)
+	static const int CUSTOM = 0;     // (unused: the older linear talk)
 	static const int ASK = 1;        // ask for a quest
 	static const int ACCEPT = 2;
 	static const int DECLINE = 3;
 	static const int PROGRESS = 4;   // about a taken quest that is not done yet
 	static const int TURNIN = 5;     // hand a quest in
 	static const int BYE = 6;
+	static const int NODE = 7;       // an answer of the current line of the conversation (Arg = its index)
+	static const int AGAIN = 8;      // start the conversation again
 };
 
 class QuestTalkOption
@@ -28,6 +30,8 @@ class QuestTalkOption
 class QuestTalkState
 {
 	int NpcId;
+	int NodeId;                      // the line being shown
+	int AfterNode;                   // the line to go on with after a quest offered by an answer
 	ref array<ref QuestTalkOption> Options = new array<ref QuestTalkOption>();
 };
 
@@ -71,6 +75,9 @@ class QuestServer
 		LoadDB();
 		foreach (QuestNpc n : m_DB.Npcs)
 			SpawnNpc(n);
+		#ifdef KPK
+		KPK_Server.s_OnTaskAbort.Insert(OnKpkAbort);
+		#endif
 		GetGame().GetCallQueue(CALL_CATEGORY_SYSTEM).CallLater(Tick, TICK_MS, true);
 		Print("[Quest] server started: quest givers " + m_DB.Npcs.Count() + ", quests " + m_DB.Quests.Count());
 	}
@@ -104,8 +111,7 @@ class QuestServer
 			m_DB.Quests = new array<ref QuestDef>();
 		foreach (QuestNpc fixNpc : m_DB.Npcs)
 		{
-			if (!fixNpc.Talk)
-				fixNpc.Talk = new array<string>();
+			QuestUtil.MakeNodes(fixNpc);
 			if (fixNpc.Id >= m_DB.NextNpcId)
 				m_DB.NextNpcId = fixNpc.Id + 1;
 		}
@@ -241,8 +247,8 @@ class QuestServer
 
 	protected bool Available(QuestPlayer data, QuestDef q)
 	{
-		// a quest still being filled in (no conditions or no question of the player) is not offered
-		if (q.Objectives.Count() == 0 || q.Ask.Trim() == "")
+		// a quest still being filled in (no conditions) is not offered
+		if (q.Objectives.Count() == 0)
 			return false;
 		if (FindActive(data, q.Id))
 			return false;
@@ -711,6 +717,24 @@ class QuestServer
 		#endif
 	}
 
+	// the player aborted the quest in his KPK: drop it (it can be taken again)
+	void OnKpkAbort(string sid, string taskId)
+	{
+		if (taskId.IndexOf("quest_") != 0)
+			return;
+		int abortId = taskId.Substring(6, taskId.Length() - 6).ToInt();
+		QuestPlayer data = Data(sid);
+		for (int i = data.Active.Count() - 1; i >= 0; i--)
+		{
+			if (data.Active[i].QuestId == abortId)
+			{
+				data.Active.Remove(i);
+				MarkDirty(sid);
+				Print("[Quest] " + sid + " aborted quest " + abortId + " in the KPK");
+			}
+		}
+	}
+
 	protected void KpkDone(string sid, QuestDef q, string info)
 	{
 		#ifdef KPK
@@ -802,7 +826,7 @@ class QuestServer
 		QuestTalkState st = new QuestTalkState();
 		st.NpcId = n.Id;
 		m_Talks.Set(sid, st);
-		ShowStart(p, sid, n, n.Greeting);
+		BeginTalk(p, sid, n);
 	}
 
 	protected void AddOption(array<ref QuestTalkOption> options, string text, int kind, int arg)
@@ -828,6 +852,117 @@ class QuestServer
 	{
 		array<ref QuestTalkOption> options = new array<ref QuestTalkOption>();
 		QuestPlayer data = Data(sid);
+		AddTakenOptions(options, data, n);
+		QuestNode first = QuestUtil.FirstNode(n);
+		// the conversation can be gone through again: its quests are given only there
+		bool treeAgain = false;
+		if (n.RepeatTalk && first && first.Answers.Count() > 0)
+			treeAgain = true;
+		foreach (QuestDef free : m_DB.Quests)
+		{
+			if (free.NpcId != n.Id || !Available(data, free))
+				continue;
+			string ask = free.Ask.Trim();
+			if (QuestUtil.QuestInTree(n, free.Id))
+			{
+				// not repeated: a quest the player said «Не сейчас» to stays reachable here
+				if (treeAgain)
+					continue;
+				if (ask == "")
+					ask = TreeAnswerText(n, free.Id);
+			}
+			if (ask != "")
+				AddOption(options, ask, QuestTalkKind.ASK, free.Id);
+		}
+		if (n.RepeatTalk && first && first.Answers.Count() > 0)
+			AddOption(options, "Поговорить ещё раз", QuestTalkKind.AGAIN, 0);
+		while (options.Count() > QUEST_MAX_ANSWERS - 1)
+			options.Remove(options.Count() - 1);
+		options.Insert(new QuestTalkOption("До встречи", QuestTalkKind.BYE, 0));
+		return options;
+	}
+
+	// ---- the conversation tree (QuestNpc.Nodes)
+
+	// the answer of the conversation that gives a quest (its text as the player's question)
+	protected string TreeAnswerText(QuestNpc n, int questId)
+	{
+		foreach (QuestNode node : n.Nodes)
+		{
+			foreach (QuestAnswer ans : node.Answers)
+			{
+				if (ans.QuestId == questId)
+					return ans.Text;
+			}
+		}
+		return "";
+	}
+
+	protected void BeginTalk(PlayerBase p, string sid, QuestNpc n)
+	{
+		QuestNode first = QuestUtil.FirstNode(n);
+		if (!first)
+		{
+			ShowStart(p, sid, n, n.Greeting);
+			return;
+		}
+		// gone through once and the conversation is not repeated: straight to the quests
+		if (!n.RepeatTalk && Data(sid).Talked.Find(n.Id) >= 0)
+		{
+			ShowStart(p, sid, n, first.Text);
+			return;
+		}
+		ShowNode(p, sid, n, first, "");
+	}
+
+	// the answers of a line; a line with no answers (left) ends the conversation: the quests are shown
+	protected void ShowNode(PlayerBase p, string sid, QuestNpc n, QuestNode node, string before)
+	{
+		QuestTalkState st;
+		if (!m_Talks.Find(sid, st))
+			return;
+		st.NodeId = node.Id;
+		QuestPlayer data = Data(sid);
+		array<ref QuestTalkOption> options = new array<ref QuestTalkOption>();
+		// a player who comes back with a quest does not have to talk his way to it again
+		QuestNode first = QuestUtil.FirstNode(n);
+		if (first && first.Id == node.Id)
+			AddTakenOptions(options, data, n);
+		for (int i = 0; i < node.Answers.Count(); i++)
+		{
+			QuestAnswer a = node.Answers[i];
+			if (a.QuestId > 0 && a.Next == 0)
+			{
+				QuestDef offered = FindQuest(a.QuestId);
+				if (!offered || !Available(data, offered))
+					continue;          // nothing behind this answer for this player any more
+			}
+			AddOption(options, a.Text, QuestTalkKind.NODE, i);
+		}
+		if (options.Count() == 0 || (options.Count() > 0 && !HasNodeOption(options)))
+		{
+			ShowStart(p, sid, n, before + node.Text);
+			return;
+		}
+		while (options.Count() > QUEST_MAX_ANSWERS - 1)
+			options.Remove(options.Count() - 1);
+		options.Insert(new QuestTalkOption("До встречи", QuestTalkKind.BYE, 0));
+		Show(p, sid, n, before + node.Text, options);
+	}
+
+	protected bool HasNodeOption(array<ref QuestTalkOption> options)
+	{
+		foreach (QuestTalkOption o : options)
+		{
+			if (o.Kind == QuestTalkKind.NODE)
+				return true;
+		}
+		return false;
+	}
+
+	// quests of this quest giver the player has taken: hand in / ask about them
+	protected void AddTakenOptions(array<ref QuestTalkOption> options, QuestPlayer data, QuestNpc n)
+	{
 		foreach (QuestDef taken : m_DB.Quests)
 		{
 			if (taken.NpcId != n.Id)
@@ -840,43 +975,19 @@ class QuestServer
 			else
 				AddOption(options, "Насчёт задания «" + taken.Title + "»", QuestTalkKind.PROGRESS, taken.Id);
 		}
-		foreach (QuestDef free : m_DB.Quests)
-		{
-			if (free.NpcId == n.Id && Available(data, free))
-				AddOption(options, free.Ask, QuestTalkKind.ASK, free.Id);
-		}
-		while (options.Count() > QUEST_MAX_ANSWERS - 1)
-			options.Remove(options.Count() - 1);
-		options.Insert(new QuestTalkOption("До встречи", QuestTalkKind.BYE, 0));
-		return options;
 	}
 
-	// the conversation of a quest giver is one chain: he speaks, the player answers (line i: "answer of the
-	// player | what he says next"), ... The quests are offered once the player went through it (once per player).
-	protected bool TalkPassed(string sid, QuestNpc n)
-	{
-		if (n.Talk.Count() == 0)
-			return true;
-		return Data(sid).Talked.Find(n.Id) >= 0;
-	}
-
-	protected array<ref QuestTalkOption> ChainOptions(QuestNpc n, int step)
-	{
-		array<ref QuestTalkOption> options = new array<ref QuestTalkOption>();
-		string question;
-		string answer;
-		QuestUtil.SplitTalk(n.Talk[step], question, answer);
-		AddOption(options, question, QuestTalkKind.CUSTOM, step);
-		options.Insert(new QuestTalkOption("До встречи", QuestTalkKind.BYE, 0));
-		return options;
-	}
-
+	// the end of the conversation: quests to hand in, quests not tied to an answer, «again», bye.
+	// Reaching it counts as having gone through the conversation.
 	protected void ShowStart(PlayerBase p, string sid, QuestNpc n, string text)
 	{
-		if (!TalkPassed(sid, n))
-			Show(p, sid, n, text, ChainOptions(n, 0));
-		else
-			Show(p, sid, n, text, StartOptions(sid, n));
+		QuestPlayer data = Data(sid);
+		if (n.Nodes.Count() > 0 && data.Talked.Find(n.Id) < 0)
+		{
+			data.Talked.Insert(n.Id);
+			MarkDirty(sid);
+		}
+		Show(p, sid, n, text, StartOptions(sid, n));
 	}
 
 	protected void Show(PlayerBase p, string sid, QuestNpc n, string text, array<ref QuestTalkOption> options)
@@ -948,32 +1059,45 @@ class QuestServer
 		{
 			CloseTalk(p, sid);
 		}
-		else if (op.Kind == QuestTalkKind.CUSTOM)
+		else if (op.Kind == QuestTalkKind.AGAIN)
 		{
-			string question;
-			string answer;
-			if (op.Arg < n.Talk.Count())
-				QuestUtil.SplitTalk(n.Talk[op.Arg], question, answer);
-			if (answer == "")
-				answer = "...";
-			int nextStep = op.Arg + 1;
-			if (nextStep < n.Talk.Count())
+			QuestNode again = QuestUtil.FirstNode(n);
+			if (again)
+				ShowNode(p, sid, n, again, "");
+			else
+				ShowStart(p, sid, n, n.Greeting);
+		}
+		else if (op.Kind == QuestTalkKind.NODE)
+		{
+			QuestNode line = QuestUtil.FindNode(n, st.NodeId);
+			if (!line || op.Arg < 0 || op.Arg >= line.Answers.Count())
 			{
-				Show(p, sid, n, answer, ChainOptions(n, nextStep));
+				ShowStart(p, sid, n, n.Greeting);
+				return;
+			}
+			QuestAnswer picked = line.Answers[op.Arg];
+			QuestDef offerQ = FindQuest(picked.QuestId);
+			QuestNode nextLine = QuestUtil.FindNode(n, picked.Next);
+			if (offerQ && Available(data, offerQ))
+			{
+				st.AfterNode = picked.Next;
+				array<ref QuestTalkOption> treeOffer = new array<ref QuestTalkOption>();
+				treeOffer.Insert(new QuestTalkOption("Берусь", QuestTalkKind.ACCEPT, offerQ.Id));
+				treeOffer.Insert(new QuestTalkOption("Не сейчас", QuestTalkKind.DECLINE, offerQ.Id));
+				Show(p, sid, n, offerQ.Offer + "\n\n" + Describe(offerQ, null), treeOffer);
+			}
+			else if (nextLine)
+			{
+				ShowNode(p, sid, n, nextLine, "");
 			}
 			else
 			{
-				// the end of the conversation: from now on this quest giver offers his quests
-				if (data.Talked.Find(n.Id) < 0)
-				{
-					data.Talked.Insert(n.Id);
-					MarkDirty(sid);
-				}
-				Show(p, sid, n, answer, StartOptions(sid, n));
+				ShowStart(p, sid, n, "Ещё что-нибудь?");
 			}
 		}
 		else if (op.Kind == QuestTalkKind.ASK && q)
 		{
+			st.AfterNode = 0;
 			array<ref QuestTalkOption> offer = new array<ref QuestTalkOption>();
 			offer.Insert(new QuestTalkOption("Берусь", QuestTalkKind.ACCEPT, q.Id));
 			offer.Insert(new QuestTalkOption("Не сейчас", QuestTalkKind.DECLINE, q.Id));
@@ -983,11 +1107,11 @@ class QuestServer
 		{
 			if (Available(data, q))
 				AcceptQuest(p, sid, q);
-			ShowStart(p, sid, n, q.Accept);
+			ContinueAfterOffer(p, sid, n, st, q.Accept);
 		}
 		else if (op.Kind == QuestTalkKind.DECLINE)
 		{
-			ShowStart(p, sid, n, "Как знаешь. Надумаешь — приходи.");
+			ContinueAfterOffer(p, sid, n, st, "Как знаешь. Надумаешь — приходи.");
 		}
 		else if (op.Kind == QuestTalkKind.PROGRESS && q)
 		{
@@ -1014,6 +1138,17 @@ class QuestServer
 		{
 			ShowStart(p, sid, n, n.Greeting);
 		}
+	}
+
+	// after «Берусь» / «Не сейчас»: the line the answer led to, or the end of the conversation
+	protected void ContinueAfterOffer(PlayerBase p, string sid, QuestNpc n, QuestTalkState st, string text)
+	{
+		QuestNode after = QuestUtil.FindNode(n, st.AfterNode);
+		st.AfterNode = 0;
+		if (after)
+			ShowNode(p, sid, n, after, text + "\n\n");
+		else
+			ShowStart(p, sid, n, text);
 	}
 
 	protected void AcceptQuest(PlayerBase p, string sid, QuestDef q)
@@ -1206,8 +1341,13 @@ class QuestServer
 				npc.Scale = got.Scale;
 				npc.Radius = got.Radius;
 				npc.Greeting = got.Greeting;
-				npc.Talk = got.Talk;
+				npc.Nodes = got.Nodes;
+				npc.RepeatTalk = got.RepeatTalk;
 			}
+			QuestUtil.MakeNodes(npc);
+			QuestNode firstLine = QuestUtil.FirstNode(npc);
+			if (firstLine)
+				npc.Greeting = firstLine.Text;
 			if (moveHere || npc.Pos == vector.Zero)
 				npc.Pos = p.GetPosition();
 			npc.Radius = Math.Max(1.0, npc.Radius);

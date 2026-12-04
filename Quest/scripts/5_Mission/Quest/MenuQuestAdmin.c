@@ -18,14 +18,19 @@ class MenuQuestAdmin extends AdminHudSubMenu
 	protected static const string DIR = "Quest/gui/layouts/";
 	protected static const int TAB_NPC = 0;
 	protected static const int TAB_QUEST = 1;
+	protected static const int TAB_TALK = 2;
 
 	protected bool m_Init;
 	protected Widget m_Content;
 	protected int m_Tab;
 	protected ref array<Widget> m_TabNpc = new array<Widget>();
 	protected ref array<Widget> m_TabQuest = new array<Widget>();
+	protected ref array<Widget> m_TabTalk = new array<Widget>();
 	protected ButtonWidget m_BtnTabNpc;
+	protected ButtonWidget m_BtnTabTalk;
 	protected ButtonWidget m_BtnTabQuest;
+	protected TextWidget m_TalkHeader;
+	protected TextWidget m_QuestHeader;
 	protected TextWidget m_Status;
 	protected int m_DataVer = -1;
 	protected int m_MsgVer = -1;
@@ -50,22 +55,38 @@ class MenuQuestAdmin extends AdminHudSubMenu
 	protected EditBoxWidget m_EdNpcYaw;
 	protected ButtonWidget m_BtnYawMine;
 	protected ButtonWidget m_BtnYawFace;
-	protected EditBoxWidget m_EdNpcGreeting;
 	protected ButtonWidget m_BtnNpcSave;
 	protected ButtonWidget m_BtnNpcMove;
 	protected ButtonWidget m_BtnNpcDelete;
 	protected bool m_NpcDelArm;
-	protected TextListboxWidget m_NpcLinesList;
-	protected int m_NpcLineRow = -2;
-	protected ref array<string> m_NpcLines = new array<string>();
-	protected EditBoxWidget m_EdNpcLine;
-	protected ButtonWidget m_BtnNpcLineAdd;
-	protected ButtonWidget m_BtnNpcLineSet;
-	protected ButtonWidget m_BtnNpcLineDel;
+
+	// ---- conversation of the selected quest giver (a tree: lines of the quest giver, answers of the player)
+	protected ref array<ref QuestNode> m_Nodes = new array<ref QuestNode>();
+	protected bool m_RepeatTalk;
+	protected TextListboxWidget m_NodeList;
+	protected int m_NodeRow = -2;
+	protected int m_NodeSelId;                // the line being edited
+	protected EditBoxWidget m_EdNodeText;
+	protected ButtonWidget m_BtnNodeNew;
+	protected ButtonWidget m_BtnNodeDel;
+	protected bool m_NodeDelArm;
+	protected ButtonWidget m_BtnRepeatTalk;
+	protected ButtonWidget m_BtnTalkSave;
+	protected TextListboxWidget m_AnsList;
+	protected int m_AnsRow = -2;
+	protected EditBoxWidget m_EdAnswer;
+	protected ButtonWidget m_BtnAnsNext;
+	protected int m_AnsNext;
+	protected ButtonWidget m_BtnAnsQuest;
+	protected int m_AnsQuest;
+	protected ButtonWidget m_BtnAnsAdd;
+	protected ButtonWidget m_BtnAnsSet;
+	protected ButtonWidget m_BtnAnsDel;
 
 	// ---- quests
 	protected TextListboxWidget m_QuestList;
 	protected int m_QuestRow = -2;
+	protected ref array<int> m_QuestRowIds = new array<int>();   // the list shows the quests of the selected quest giver
 	protected int m_QuestSelId;
 	protected ButtonWidget m_BtnNewQuest;
 	protected ButtonWidget m_BtnQuestRefresh;
@@ -121,15 +142,17 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		m_Content = M_SUB_WIDGET.FindAnyWidget("Content");
 
 		m_BtnTabNpc = MkButton(-1, "Квестовики", 0.0, 0.0, 0.13, 0.05);
-		m_BtnTabQuest = MkButton(-1, "Задания", 0.135, 0.0, 0.13, 0.05);
-		m_Status = MkLabel(-1, "", 0.28, 0.0, 0.72, 0.05);
+		m_BtnTabTalk = MkButton(-1, "Разговор", 0.135, 0.0, 0.13, 0.05);
+		m_BtnTabQuest = MkButton(-1, "Задания", 0.27, 0.0, 0.13, 0.05);
+		m_Status = MkLabel(-1, "", 0.415, 0.0, 0.585, 0.05);
 		if (m_Status)
 			m_Status.SetColor(ARGB(255, 233, 163, 61));
 
 		BuildNpcTab();
+		BuildTalkTab();
 		BuildQuestTab();
 		ShowTab(TAB_NPC);
-		if (!m_NpcList || !m_QuestList || !m_NpcLinesList || !m_QuestLinesList)
+		if (!m_NpcList || !m_QuestList || !m_NodeList || !m_AnsList || !m_QuestLinesList)
 		{
 			Print("[Quest] !!! Quests window: list widgets not created (old questvpp_window.layout in the PBO?)");
 			Say("Ошибка: списки не созданы, пересоберите мод");
@@ -147,6 +170,8 @@ class MenuQuestAdmin extends AdminHudSubMenu
 	{
 		if (tab == TAB_QUEST)
 			return m_TabQuest;
+		if (tab == TAB_TALK)
+			return m_TabTalk;
 		return m_TabNpc;
 	}
 
@@ -444,6 +469,32 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			if (wq)
 				wq.Show(tab == TAB_QUEST);
 		}
+		foreach (Widget wt : m_TabTalk)
+		{
+			if (wt)
+				wt.Show(tab == TAB_TALK);
+		}
+		UpdateHeaders();
+		if (tab == TAB_QUEST)
+			FillQuestList();
+	}
+
+	// «Разговор» and «Задания» belong to the quest giver selected on the first tab
+	protected void UpdateHeaders()
+	{
+		QuestNpc n = SelectedNpc();
+		string who = "квестовик не выбран — выберите его на вкладке «Квестовики»";
+		if (n)
+			who = "#" + n.Id + " " + n.Name;
+		if (m_TalkHeader)
+			m_TalkHeader.SetText("Разговор: " + who);
+		if (m_QuestHeader)
+		{
+			if (n)
+				m_QuestHeader.SetText("Задания: " + who);
+			else
+				m_QuestHeader.SetText("Все задания (квестовик не выбран)");
+		}
 	}
 
 	// ================================================================= quest givers tab
@@ -480,11 +531,9 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		m_EdNpcYaw = MkEdit(T, ix, 0.445, 0.06, h);
 		m_BtnYawMine = MkButton(T, "Как я", ix + 0.065, 0.445, 0.065, h);
 		m_BtnYawFace = MkButton(T, "Ко мне", ix + 0.135, 0.445, 0.065, h);
-		MkLabel(T, "Приветствие", lx, 0.495, lw, h);
-		m_EdNpcGreeting = MkLongEdit(T, ix, 0.495, iw, 0.1);
+		MkSlider(T, lx, lw, ix, 0.51, iw, 0.04);
+		MkSlider(T, lx, lw, ix, 0.56, iw, 0.04);
 		MkSlider(T, lx, lw, ix, 0.61, iw, 0.04);
-		MkSlider(T, lx, lw, ix, 0.655, iw, 0.04);
-		MkSlider(T, lx, lw, ix, 0.7, iw, 0.04);
 
 		m_BtnNpcSave = MkButton(T, "Сохранить", lx, 0.755, 0.168, 0.05);
 		m_BtnNpcMove = MkButton(T, "Переместить сюда", lx + 0.172, 0.755, 0.168, 0.05);
@@ -493,14 +542,7 @@ class MenuQuestAdmin extends AdminHudSubMenu
 
 		float rx = 0.655;
 		float rw = 0.345;
-		MkLabel(T, "Разговор по порядку: ответ игрока | квестовик дальше", rx, 0.065, rw, 0.04);
-		m_NpcLinesList = MkList(T, "ListNpcLines", rx, 0.11, rw, 0.5);
-		m_EdNpcLine = MkLongEdit(T, rx, 0.62, rw, 0.06);
-		float tw = 0.111;
-		m_BtnNpcLineAdd = MkButton(T, "Добавить", rx, 0.69, tw, h);
-		m_BtnNpcLineSet = MkButton(T, "Заменить", rx + tw + 0.006, 0.69, tw, h);
-		m_BtnNpcLineDel = MkButton(T, "Удалить", rx + 2 * (tw + 0.006), 0.69, tw, h);
-		MkText(T, "Квестовик здоровается (Приветствие), игрок отвечает строкой 1 (до черты), квестовик говорит то, что после черты, игрок отвечает строкой 2 и т. д. Задания квестовик предлагает только после последней строки (игрок проходит разговор один раз).\nПример: Привет | Здорово. Работа нужна?", rx, 0.76, rw, 0.21);
+		MkText(T, "Как работать:\n1. Выберите квестовика в списке (или создайте нового).\n2. Здесь — внешность, одежда и место.\n3. Вкладка «Разговор» — что он говорит и какие ответы есть у игрока; ответ может дать задание.\n4. Вкладка «Задания» — только задания этого квестовика.", rx, 0.065, rw, 0.4);
 	}
 
 	protected QuestNpc SelectedNpc()
@@ -561,9 +603,11 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		SetEdit(m_EdNpcScale, "1");
 		SetEdit(m_EdNpcHeight, "0");
 		SetEdit(m_EdNpcYaw, "0");
-		SetEdit(m_EdNpcGreeting, "");
-		m_NpcLines.Clear();
-		FillNpcLines();
+		m_Nodes.Clear();
+		m_RepeatTalk = false;
+		m_NodeSelId = 0;
+		FillTalk();
+		UpdateHeaders();
 	}
 
 	protected void LoadNpcFields(QuestNpc n)
@@ -584,21 +628,29 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		SetEdit(m_EdNpcScale, Fmt(n.Scale));
 		SetEdit(m_EdNpcHeight, Fmt(n.Height));
 		SetEdit(m_EdNpcYaw, Math.Round(n.Yaw).ToString());
-		SetEdit(m_EdNpcGreeting, n.Greeting);
-		m_NpcLines.Clear();
-		foreach (string line : n.Talk)
-			m_NpcLines.Insert(line);
-		FillNpcLines();
-	}
-
-	protected void FillNpcLines()
-	{
-		if (!m_NpcLinesList)
-			return;
-		m_NpcLinesList.ClearItems();
-		foreach (string line : m_NpcLines)
-			m_NpcLinesList.AddItem(line, null, 0);
-		m_NpcLineRow = -1;
+		// a copy of the conversation: edited here, sent with «Сохранить»
+		int keepNode = m_NodeSelId;
+		m_Nodes.Clear();
+		if (n.Nodes)
+		{
+			foreach (QuestNode src : n.Nodes)
+				m_Nodes.Insert(CopyNode(src));
+		}
+		if (m_Nodes.Count() == 0)
+		{
+			QuestNode first = new QuestNode();
+			first.Id = 1;
+			first.Text = n.Greeting;
+			m_Nodes.Insert(first);
+		}
+		m_RepeatTalk = n.RepeatTalk;
+		m_NodeSelId = 0;
+		if (FindNode(keepNode))
+			m_NodeSelId = keepNode;
+		else
+			m_NodeSelId = m_Nodes[0].Id;
+		FillTalk();
+		UpdateHeaders();
 	}
 
 	protected QuestNpc NpcFromFields()
@@ -620,11 +672,13 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		n.Scale = Num(m_EdNpcScale, 1);
 		n.Height = Num(m_EdNpcHeight, 0);
 		n.Yaw = Num(m_EdNpcYaw, 0);
-		n.Greeting = Val(m_EdNpcGreeting);
-		if (n.Greeting == "")
-			n.Greeting = "Здравствуй, сталкер. Чего хотел?";
-		foreach (string line : m_NpcLines)
-			n.Talk.Insert(line);
+		StoreNodeText();
+		foreach (QuestNode node : m_Nodes)
+			n.Nodes.Insert(CopyNode(node));
+		n.RepeatTalk = m_RepeatTalk;
+		n.Greeting = "Здравствуй, сталкер. Чего хотел?";
+		if (n.Nodes.Count() > 0 && n.Nodes[0].Text != "")
+			n.Greeting = n.Nodes[0].Text;
 		return n;
 	}
 
@@ -637,12 +691,390 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		return o[0];
 	}
 
+	// ================================================================= conversation tab
+
+	protected void BuildTalkTab()
+	{
+		int T = TAB_TALK;
+		float h = 0.044;
+		m_TalkHeader = MkLabel(T, "", 0.0, 0.055, 1.0, 0.04);
+		MkLabel(T, "Реплики квестовика (первая — начало)", 0.0, 0.1, 0.28, 0.04);
+		m_NodeList = MkList(T, "ListNpcLines", 0.0, 0.145, 0.28, 0.56);
+		m_BtnNodeNew = MkButton(T, "Новая реплика", 0.0, 0.72, 0.138, 0.05);
+		m_BtnNodeDel = MkButton(T, "Удалить реплику", 0.142, 0.72, 0.138, 0.05);
+		m_BtnRepeatTalk = MkButton(T, "", 0.0, 0.78, 0.28, 0.05);
+		m_BtnTalkSave = MkButton(T, "Сохранить разговор", 0.0, 0.84, 0.28, 0.06);
+
+		float mx = 0.3;
+		float mw = 0.34;
+		MkLabel(T, "Квестовик говорит:", mx, 0.1, mw, 0.04);
+		m_EdNodeText = MkLongEdit(T, mx, 0.145, mw, 0.25);
+		MkText(T, "Как устроен разговор:\n• Игрок подходит — квестовик говорит первую реплику.\n• Справа — ответы игрока на выбранную реплику. Ответ ведёт к другой реплике («Ведёт к») и/или даёт задание («Даёт задание»).\n• Реплика без ответов заканчивает разговор: дальше квестовик показывает свои задания (те, что не привязаны к ответам).\n• «Разговор повторяется: нет» — после первого прохода игрок сразу видит задания. «да» — у квестовика есть «Поговорить ещё раз».\nЗадание для ответа создайте на вкладке «Задания».", mx, 0.41, mw, 0.56);
+
+		float rx = 0.655;
+		float rw = 0.345;
+		float lw = 0.11;
+		MkLabel(T, "Ответы игрока на эту реплику", rx, 0.1, rw, 0.04);
+		m_AnsList = MkList(T, "ListAnswers", rx, 0.145, rw, 0.34);
+		MkLabel(T, "Текст ответа", rx, 0.5, rw, 0.04);
+		m_EdAnswer = MkLongEdit(T, rx, 0.54, rw, 0.07);
+		MkLabel(T, "Ведёт к", rx, 0.625, lw, h);
+		m_BtnAnsNext = MkButton(T, "", rx + lw, 0.625, rw - lw, h);
+		MkLabel(T, "Даёт задание", rx, 0.675, lw, h);
+		m_BtnAnsQuest = MkButton(T, "", rx + lw, 0.675, rw - lw, h);
+		float tw = 0.111;
+		m_BtnAnsAdd = MkButton(T, "Добавить", rx, 0.735, tw, h);
+		m_BtnAnsSet = MkButton(T, "Заменить", rx + tw + 0.006, 0.735, tw, h);
+		m_BtnAnsDel = MkButton(T, "Удалить", rx + 2 * (tw + 0.006), 0.735, tw, h);
+		MkText(T, "Кнопки «Ведёт к» и «Даёт задание» перебирают варианты по нажатию. После правок — «Сохранить разговор».", rx, 0.8, rw, 0.17);
+	}
+
+	protected QuestNode CopyNode(QuestNode src)
+	{
+		QuestNode dst = new QuestNode();
+		dst.Id = src.Id;
+		dst.Text = src.Text;
+		if (src.Answers)
+		{
+			foreach (QuestAnswer a : src.Answers)
+			{
+				QuestAnswer b = new QuestAnswer();
+				b.Text = a.Text;
+				b.Next = a.Next;
+				b.QuestId = a.QuestId;
+				dst.Answers.Insert(b);
+			}
+		}
+		return dst;
+	}
+
+	protected QuestNode FindNode(int id)
+	{
+		if (id <= 0)
+			return null;
+		foreach (QuestNode node : m_Nodes)
+		{
+			if (node.Id == id)
+				return node;
+		}
+		return null;
+	}
+
+	protected string Short(string text, int len)
+	{
+		string one = text;
+		one.Replace("\n", " ");
+		if (one == "")
+			return "(пусто)";
+		if (one.LengthUtf8() > len)
+			return one.SubstringUtf8(0, len) + "...";
+		return one;
+	}
+
+	protected string NodeName(int id)
+	{
+		QuestNode node = FindNode(id);
+		if (!node)
+			return "конец разговора (задания)";
+		return "реплика #" + id + ": " + Short(node.Text, 30);
+	}
+
+	protected string QuestName(int id)
+	{
+		QuestDef q = QuestById(id);
+		if (!q)
+			return "нет";
+		string title = q.Title;
+		if (title == "")
+			title = "(без названия)";
+		return "#" + q.Id + " " + title;
+	}
+
+	// the text being edited goes back into its line (before switching lines or saving)
+	protected void StoreNodeText()
+	{
+		QuestNode node = FindNode(m_NodeSelId);
+		if (node && m_EdNodeText)
+			node.Text = Val(m_EdNodeText);
+	}
+
+	protected void FillTalk()
+	{
+		if (m_BtnRepeatTalk)
+		{
+			if (m_RepeatTalk)
+				SetText(m_BtnRepeatTalk, "Разговор повторяется: да");
+			else
+				SetText(m_BtnRepeatTalk, "Разговор повторяется: нет");
+		}
+		if (!m_NodeList)
+			return;
+		m_NodeList.ClearItems();
+		int sel = -1;
+		for (int i = 0; i < m_Nodes.Count(); i++)
+		{
+			QuestNode node = m_Nodes[i];
+			string row = "#" + node.Id + "  " + Short(node.Text, 34);
+			if (node.Answers.Count() > 0)
+				row += "  [" + node.Answers.Count() + " отв.]";
+			else
+				row += "  [конец]";
+			m_NodeList.AddItem(row, null, 0);
+			if (node.Id == m_NodeSelId)
+				sel = i;
+		}
+		if (sel >= 0)
+			m_NodeList.SelectRow(sel);
+		m_NodeRow = m_NodeList.GetSelectedRow();
+		QuestNode cur = FindNode(m_NodeSelId);
+		if (cur)
+			SetEdit(m_EdNodeText, cur.Text);
+		else
+			SetEdit(m_EdNodeText, "");
+		FillAnswers();
+	}
+
+	protected void FillAnswers()
+	{
+		m_NodeDelArm = false;
+		SetText(m_BtnNodeDel, "Удалить реплику");
+		if (!m_AnsList)
+			return;
+		m_AnsList.ClearItems();
+		QuestNode node = FindNode(m_NodeSelId);
+		if (node)
+		{
+			foreach (QuestAnswer a : node.Answers)
+			{
+				string row = Short(a.Text, 26) + "  → ";
+				if (FindNode(a.Next))
+					row += "#" + a.Next;
+				else
+					row += "конец";
+				if (a.QuestId > 0)
+					row += "  [задание " + QuestName(a.QuestId) + "]";
+				m_AnsList.AddItem(row, null, 0);
+			}
+		}
+		m_AnsRow = -1;
+		m_AnsNext = 0;
+		m_AnsQuest = 0;
+		SetEdit(m_EdAnswer, "");
+		UpdateAnswerButtons();
+	}
+
+	protected void UpdateAnswerButtons()
+	{
+		SetText(m_BtnAnsNext, NodeName(m_AnsNext));
+		SetText(m_BtnAnsQuest, QuestName(m_AnsQuest));
+	}
+
+	// «Ведёт к»: end -> line 1 -> line 2 ... -> end (the line being edited is skipped)
+	protected int NextAnsNode(int current)
+	{
+		int start = -1;
+		for (int i = 0; i < m_Nodes.Count(); i++)
+		{
+			if (m_Nodes[i].Id == current)
+				start = i;
+		}
+		for (int k = start + 1; k < m_Nodes.Count(); k++)
+		{
+			if (m_Nodes[k].Id != m_NodeSelId)
+				return m_Nodes[k].Id;
+		}
+		return 0;
+	}
+
+	// «Даёт задание»: none -> the quests of this quest giver -> none
+	protected int NextAnsQuest(int current)
+	{
+		array<ref QuestDef> list = QuestClient.s_AdminQuests;
+		int start = -1;
+		for (int i = 0; i < list.Count(); i++)
+		{
+			if (list[i].Id == current)
+				start = i;
+		}
+		for (int k = start + 1; k < list.Count(); k++)
+		{
+			if (list[k].NpcId == m_NpcSelId)
+				return list[k].Id;
+		}
+		return 0;
+	}
+
+	protected void SelectNode(int id)
+	{
+		StoreNodeText();
+		m_NodeSelId = id;
+		FillTalk();
+	}
+
+	protected bool TalkClick(Widget w)
+	{
+		if (w == m_BtnRepeatTalk)
+		{
+			m_RepeatTalk = !m_RepeatTalk;
+			FillTalk();
+			Say("Не забудьте «Сохранить разговор»");
+			return true;
+		}
+		if (w != m_BtnNodeNew && w != m_BtnNodeDel && w != m_BtnTalkSave && w != m_BtnAnsNext && w != m_BtnAnsQuest && w != m_BtnAnsAdd && w != m_BtnAnsSet && w != m_BtnAnsDel)
+			return false;
+		if (m_NpcSelId == 0)
+		{
+			Say("Сначала выберите квестовика на вкладке «Квестовики»");
+			return true;
+		}
+		if (w == m_BtnTalkSave)
+		{
+			QuestClient.AdminSaveNpc(NpcFromFields(), false);
+			Say("Сохраняю разговор...");
+			return true;
+		}
+		if (w == m_BtnNodeNew)
+		{
+			StoreNodeText();
+			int newId = 1;
+			foreach (QuestNode had : m_Nodes)
+			{
+				if (had.Id >= newId)
+					newId = had.Id + 1;
+			}
+			QuestNode created = new QuestNode();
+			created.Id = newId;
+			m_Nodes.Insert(created);
+			m_NodeSelId = newId;
+			FillTalk();
+			Say("Реплика #" + newId + " добавлена: впишите текст, потом привяжите её к ответу («Ведёт к»)");
+			return true;
+		}
+		if (w == m_BtnNodeDel)
+		{
+			QuestNode gone = FindNode(m_NodeSelId);
+			if (!gone)
+				return true;
+			if (m_Nodes.Count() <= 1)
+			{
+				Say("Первую реплику удалить нельзя — измените её текст");
+				return true;
+			}
+			if (!m_NodeDelArm)
+			{
+				m_NodeDelArm = true;
+				SetText(m_BtnNodeDel, "ТОЧНО удалить?");
+				return true;
+			}
+			m_Nodes.RemoveItem(gone);
+			// answers that led to it now end the conversation
+			foreach (QuestNode other : m_Nodes)
+			{
+				foreach (QuestAnswer pointing : other.Answers)
+				{
+					if (pointing.Next == gone.Id)
+						pointing.Next = 0;
+				}
+			}
+			m_NodeSelId = m_Nodes[0].Id;
+			FillTalk();
+			Say("Реплика удалена: не забудьте «Сохранить разговор»");
+			return true;
+		}
+		QuestNode node = FindNode(m_NodeSelId);
+		if (!node)
+		{
+			Say("Выберите реплику слева");
+			return true;
+		}
+		if (w == m_BtnAnsNext)
+		{
+			m_AnsNext = NextAnsNode(m_AnsNext);
+			UpdateAnswerButtons();
+			return true;
+		}
+		if (w == m_BtnAnsQuest)
+		{
+			m_AnsQuest = NextAnsQuest(m_AnsQuest);
+			if (m_AnsQuest == 0 && QuestClient.s_AdminQuests.Count() > 0 && NextAnsQuest(0) == 0)
+				Say("У этого квестовика нет заданий: создайте на вкладке «Задания»");
+			UpdateAnswerButtons();
+			return true;
+		}
+		if (w == m_BtnAnsAdd || w == m_BtnAnsSet)
+		{
+			string text = Val(m_EdAnswer);
+			if (text == "")
+			{
+				Say("Впишите текст ответа");
+				return true;
+			}
+			StoreNodeText();
+			QuestAnswer a = null;
+			if (w == m_BtnAnsSet && m_AnsRow >= 0 && m_AnsRow < node.Answers.Count())
+				a = node.Answers[m_AnsRow];
+			if (!a)
+			{
+				if (node.Answers.Count() >= QUEST_MAX_ANSWERS - 1)
+				{
+					Say("Не больше " + (QUEST_MAX_ANSWERS - 1) + " ответов на реплику");
+					return true;
+				}
+				a = new QuestAnswer();
+				node.Answers.Insert(a);
+			}
+			a.Text = text;
+			a.Next = m_AnsNext;
+			a.QuestId = m_AnsQuest;
+			FillTalk();
+			Say("Ответ записан: не забудьте «Сохранить разговор»");
+			return true;
+		}
+		if (w == m_BtnAnsDel)
+		{
+			if (m_AnsRow >= 0 && m_AnsRow < node.Answers.Count())
+			{
+				StoreNodeText();
+				node.Answers.Remove(m_AnsRow);
+				FillTalk();
+				Say("Ответ удалён: не забудьте «Сохранить разговор»");
+			}
+			return true;
+		}
+		return false;
+	}
+
+	protected void UpdateTalkSelection()
+	{
+		int nr = m_NodeList.GetSelectedRow();
+		if (nr != m_NodeRow)
+		{
+			m_NodeRow = nr;
+			if (nr >= 0 && nr < m_Nodes.Count() && m_Nodes[nr].Id != m_NodeSelId)
+				SelectNode(m_Nodes[nr].Id);
+		}
+		int ar = m_AnsList.GetSelectedRow();
+		if (ar != m_AnsRow)
+		{
+			m_AnsRow = ar;
+			QuestNode node = FindNode(m_NodeSelId);
+			if (node && ar >= 0 && ar < node.Answers.Count())
+			{
+				QuestAnswer a = node.Answers[ar];
+				SetEdit(m_EdAnswer, a.Text);
+				m_AnsNext = a.Next;
+				m_AnsQuest = a.QuestId;
+				UpdateAnswerButtons();
+			}
+		}
+	}
+
 	// ================================================================= quests tab
 
 	protected void BuildQuestTab()
 	{
 		int T = TAB_QUEST;
-		MkLabel(T, "Задания", 0.0, 0.065, 0.28, 0.04);
+		m_QuestHeader = MkLabel(T, "Задания", 0.0, 0.065, 0.28, 0.04);
 		m_QuestList = MkList(T, "ListQuests", 0.0, 0.11, 0.28, 0.72);
 		m_BtnNewQuest = MkButton(T, "Новое задание", 0.0, 0.85, 0.28, 0.05);
 		m_BtnQuestRefresh = MkButton(T, "Обновить", 0.0, 0.91, 0.28, 0.05);
@@ -717,20 +1149,24 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		if (!m_QuestList)
 			return;
 		m_QuestList.ClearItems();
+		m_QuestRowIds.Clear();
 		int sel = -1;
 		for (int i = 0; i < QuestClient.s_AdminQuests.Count(); i++)
 		{
 			QuestDef q = QuestClient.s_AdminQuests[i];
+			if (m_NpcSelId > 0 && q.NpcId != m_NpcSelId)
+				continue;
 			string title = q.Title;
 			if (title == "")
 				title = "(пустое — нажмите и заполните)";
 			string row = "#" + q.Id + "  " + title;
 			QuestNpc n = NpcById(q.NpcId);
-			if (n)
+			if (m_NpcSelId == 0 && n)
 				row += "  — " + n.Name;
 			m_QuestList.AddItem(row, null, 0);
+			m_QuestRowIds.Insert(q.Id);
 			if (q.Id == m_QuestSelId)
-				sel = i;
+				sel = m_QuestRowIds.Count() - 1;
 		}
 		if (sel >= 0)
 			m_QuestList.SelectRow(sel);
@@ -956,23 +1392,24 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			m_NpcDelArm = false;
 			SetText(m_BtnNpcDelete, "Удалить квестовика");
 			if (nr >= 0 && nr < QuestClient.s_AdminNpcs.Count())
+			{
+				m_NodeSelId = 0;
 				LoadNpcFields(QuestClient.s_AdminNpcs[nr]);
+				// another quest giver: his quests
+				ClearQuestFields();
+				m_QuestRow = -1;
+				FillQuestList();
+			}
 		}
-		int nl = m_NpcLinesList.GetSelectedRow();
-		if (nl != m_NpcLineRow)
-		{
-			m_NpcLineRow = nl;
-			if (nl >= 0 && nl < m_NpcLines.Count())
-				SetEdit(m_EdNpcLine, m_NpcLines[nl]);
-		}
+		UpdateTalkSelection();
 		int qr = m_QuestList.GetSelectedRow();
 		if (qr != m_QuestRow)
 		{
 			m_QuestRow = qr;
 			m_QuestDelArm = false;
 			SetText(m_BtnQuestDelete, "Удалить задание");
-			if (qr >= 0 && qr < QuestClient.s_AdminQuests.Count())
-				LoadQuestFields(QuestClient.s_AdminQuests[qr]);
+			if (qr >= 0 && qr < m_QuestRowIds.Count())
+				LoadQuestFields(QuestById(m_QuestRowIds[qr]));
 		}
 		int ql = m_QuestLinesList.GetSelectedRow();
 		if (ql != m_QuestLineRow)
@@ -1001,6 +1438,13 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			ShowTab(TAB_QUEST);
 			return true;
 		}
+		if (w == m_BtnTabTalk)
+		{
+			ShowTab(TAB_TALK);
+			return true;
+		}
+		if (TalkClick(w))
+			return true;
 		if (w == m_BtnNpcRefresh || w == m_BtnQuestRefresh)
 		{
 			QuestClient.AdminRequest();
@@ -1081,42 +1525,18 @@ class MenuQuestAdmin extends AdminHudSubMenu
 			m_NpcRow = -1;
 			return true;
 		}
-		if (w == m_BtnNpcLineAdd || w == m_BtnNpcLineSet)
-		{
-			string talk = Val(m_EdNpcLine);
-			if (talk == "")
-				return true;
-			if (talk.IndexOf("|") < 0)
-			{
-				Say("Нужна черта: вопрос игрока | ответ квестовика");
-				return true;
-			}
-			if (w == m_BtnNpcLineSet && m_NpcLineRow >= 0 && m_NpcLineRow < m_NpcLines.Count())
-				m_NpcLines.Set(m_NpcLineRow, talk);
-			else
-				m_NpcLines.Insert(talk);
-			FillNpcLines();
-			SetEdit(m_EdNpcLine, "");
-			Say("Строка изменена: не забудьте «Сохранить»");
-			return true;
-		}
-		if (w == m_BtnNpcLineDel)
-		{
-			if (m_NpcLineRow >= 0 && m_NpcLineRow < m_NpcLines.Count())
-			{
-				m_NpcLines.Remove(m_NpcLineRow);
-				FillNpcLines();
-				Say("Строка удалена: не забудьте «Сохранить»");
-			}
-			return true;
-		}
-
 		// ---- quests
 		if (w == m_BtnNewQuest)
 		{
 			// an empty quest appears in the list at once (selected): fill in the fields and press «Сохранить»
+			if (m_NpcSelId == 0)
+			{
+				Say("Сначала выберите квестовика на вкладке «Квестовики»");
+				return true;
+			}
 			ClearQuestFields();
 			QuestDef blank = QuestFromFields();
+			blank.NpcId = m_NpcSelId;
 			blank.Id = 0;
 			m_QuestSelId = 0;
 			m_QuestRow = -1;
@@ -1155,13 +1575,33 @@ class MenuQuestAdmin extends AdminHudSubMenu
 		}
 		if (w == m_BtnQuestSave)
 		{
-			if (m_QuestNpcId == 0)
-				Say("Квестовик не выбран: задание никому не назначено");
+			// a line typed but not added with «Добавить»: added now
+			string pending = Val(m_EdQuestLine);
+			if (pending != "")
+			{
+				bool pendingOk;
+				if (m_LinesMode == 1)
+					pendingOk = QuestReward.Parse(pending) != null;
+				else
+					pendingOk = QuestObjective.Parse(pending) != null;
+				array<string> pendingTo = QuestLines();
+				if (pendingOk && pendingTo.Find(pending) < 0)
+				{
+					pendingTo.Insert(pending);
+					FillQuestLines();
+					SetEdit(m_EdQuestLine, "");
+				}
+			}
 			QuestDef saved = QuestFromFields();
 			if (saved.Id == 0)
 				m_PickNewQuest = true;
 			QuestClient.AdminSaveQuest(saved);
-			Say("Сохраняю...");
+			if (m_QuestNpcId == 0)
+				Say("Сохраняю... Квестовик не выбран: задание никому не назначено");
+			else if (saved.Objectives.Count() == 0)
+				Say("Сохраняю... НЕТ УСЛОВИЙ — задание не будет предлагаться (добавьте условие кнопкой «Добавить»)");
+			else
+				Say("Сохраняю...");
 			return true;
 		}
 		if (w == m_BtnQuestDelete)
