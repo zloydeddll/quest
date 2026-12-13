@@ -95,17 +95,23 @@ class QuestObjective
 		QuestObjective o = new QuestObjective();
 		string kind = w[0];
 		kind.ToLower();
-		if (kind == "item" && w.Count() >= 2)
+		if (kind == "item" && w.Count() >= 2 && w.Count() <= 4)
 		{
 			o.Type = QuestObjType.ITEM;
 			o.Cls = w[1];
 			if (w.Count() >= 3)
-				o.Need = Math.Max(1, w[2].ToInt());
+			{
+				o.Need = QuestUtil.PositiveInt(w[2]);
+				if (o.Need < 1)
+					return null;
+			}
 			if (w.Count() >= 4)
 			{
 				string take = w[3];
 				take.ToLower();
 				o.Take = take == "take" || take == "забрать";
+				if (!o.Take)
+					return null;
 			}
 			return o;
 		}
@@ -135,18 +141,24 @@ class QuestObjective
 				o.Name = "точка " + Math.Round(o.Pos[0]) + ", " + Math.Round(o.Pos[2]);
 			return o;
 		}
-		if (kind == "kill" && w.Count() >= 2)
+		if (kind == "kill" && w.Count() >= 2 && w.Count() <= 3)
 		{
 			o.Type = QuestObjType.KILL;
 			o.Cls = w[1];
 			if (w.Count() >= 3)
-				o.Need = Math.Max(1, w[2].ToInt());
+			{
+				o.Need = QuestUtil.PositiveInt(w[2]);
+				if (o.Need < 1)
+					return null;
+			}
 			return o;
 		}
 		if (kind == "talk" && w.Count() >= 2)
 		{
 			o.Type = QuestObjType.TALK;
-			o.NpcId = w[1].ToInt();
+			o.NpcId = QuestUtil.PositiveInt(w[1]);
+			if (o.NpcId < 1)
+				return null;
 			return o;
 		}
 		return null;
@@ -174,12 +186,16 @@ class QuestReward
 		QuestReward r = new QuestReward();
 		string kind = w[0];
 		kind.ToLower();
-		if (kind == "item")
+		if (kind == "item" && w.Count() <= 3)
 		{
 			r.Type = QuestRewardType.ITEM;
 			r.Cls = w[1];
 			if (w.Count() >= 3)
-				r.Count = Math.Max(1, w[2].ToInt());
+			{
+				r.Count = QuestUtil.PositiveInt(w[2]);
+				if (r.Count < 1)
+					return null;
+			}
 			return r;
 		}
 		if (kind == "info")
@@ -329,6 +345,20 @@ class QuestUtil
 				words.Insert(w);
 		}
 		return words;
+	}
+
+	static int PositiveInt(string word)
+	{
+		string digits = "0123456789";
+		int value = 0;
+		for (int i = 0; i < word.Length(); i++)
+		{
+			int digit = digits.IndexOf(word.Get(i));
+			if (digit < 0 || value > (2147483647 - digit) / 10)
+				return 0;
+			value = value * 10 + digit;
+		}
+		return value;
 	}
 
 	// "12", "-3.5", "4012,7"

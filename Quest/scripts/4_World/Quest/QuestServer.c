@@ -11,6 +11,7 @@ class QuestTalkKind
 	static const int BYE = 6;
 	static const int NODE = 7;       // an answer of the current line of the conversation (Arg = its index)
 	static const int AGAIN = 8;      // start the conversation again
+	static const int PAGE = 9;
 };
 
 class QuestTalkOption
@@ -32,6 +33,8 @@ class QuestTalkState
 	int NpcId;
 	int NodeId;                      // the line being shown
 	int AfterNode;                   // the line to go on with after a quest offered by an answer
+	string Text;
+	ref array<ref QuestTalkOption> AllOptions;
 	ref array<ref QuestTalkOption> Options = new array<ref QuestTalkOption>();
 };
 
@@ -73,7 +76,6 @@ class QuestServer
 		if (!FileExist(PLAYERS_DIR))
 			MakeDirectory(PLAYERS_DIR);
 		LoadDB();
-		RenumberNpcs();
 		foreach (QuestNpc n : m_DB.Npcs)
 			SpawnNpc(n);
 		#ifdef KPK
@@ -138,88 +140,6 @@ class QuestServer
 			if (fixQuest.Id >= m_DB.NextQuestId)
 				m_DB.NextQuestId = fixQuest.Id + 1;
 		}
-	}
-
-	// quest givers are always numbered 1, 2, 3 ... in the order of the list: after a deletion the next ones
-	// move up. Quests, «talk N» conditions, conversations in progress and the players' records follow.
-	protected void RenumberNpcs()
-	{
-		map<int, int> moved = new map<int, int>();
-		for (int i = 0; i < m_DB.Npcs.Count(); i++)
-		{
-			if (m_DB.Npcs[i].Id != i + 1)
-				moved.Set(m_DB.Npcs[i].Id, i + 1);
-		}
-		m_DB.NextNpcId = m_DB.Npcs.Count() + 1;
-		if (moved.Count() == 0)
-			return;
-		foreach (QuestNpc npc : m_DB.Npcs)
-		{
-			int newNpcId;
-			if (moved.Find(npc.Id, newNpcId))
-				npc.Id = newNpcId;
-		}
-		foreach (QuestDef q : m_DB.Quests)
-		{
-			q.NpcId = RenumberedNpc(moved, q.NpcId);
-			for (int o = 0; o < q.Objectives.Count(); o++)
-			{
-				array<string> words = QuestUtil.Words(q.Objectives[o]);
-				if (words.Count() >= 2 && words[0] == "talk" && QuestUtil.IsNumber(words[1]))
-				{
-					int talkTo = RenumberedNpc(moved, words[1].ToInt());
-					string talkLine = "talk " + talkTo + " " + QuestUtil.Rest(words, 2);
-					talkLine.TrimInPlace();
-					q.Objectives.Set(o, talkLine);
-				}
-			}
-		}
-		foreach (string talker, QuestTalkState st : m_Talks)
-			st.NpcId = RenumberedNpc(moved, st.NpcId);
-		// the players' «went through the conversation» marks, also of players who are away
-		string fileName;
-		FileAttr attr;
-		FindFileHandle found = FindFile(PLAYERS_DIR + "/*.json", fileName, attr, 0);
-		if (found)
-		{
-			bool more = true;
-			while (more)
-			{
-				if (fileName.Length() > 5)
-					Data(fileName.Substring(0, fileName.Length() - 5));
-				more = FindNextFile(found, fileName, attr);
-			}
-			CloseFindFile(found);
-		}
-		foreach (string sid, QuestPlayer data : m_Players)
-		{
-			array<int> talked = new array<int>();
-			foreach (int was : data.Talked)
-			{
-				int now = RenumberedNpc(moved, was);
-				if (now > 0 && now <= m_DB.Npcs.Count() && talked.Find(now) < 0)
-					talked.Insert(now);
-			}
-			data.Talked = talked;
-			MarkDirty(sid);
-		}
-		SaveDB();
-		SaveDirty();
-		Print("[Quest] quest givers renumbered 1.." + m_DB.Npcs.Count());
-	}
-
-	// the new number of a quest giver; 0 for one that is gone
-	protected int RenumberedNpc(map<int, int> moved, int id)
-	{
-		int to;
-		if (moved.Find(id, to))
-			return to;
-		foreach (QuestNpc npc : m_DB.Npcs)
-		{
-			if (npc.Id == id)
-				return id;
-		}
-		return 0;
 	}
 
 	protected void SaveDB()
@@ -344,7 +264,7 @@ class QuestServer
 	protected bool Available(QuestPlayer data, QuestDef q)
 	{
 		// a quest still being filled in (no conditions) is not offered
-		if (q.Objectives.Count() == 0)
+		if (q.Objectives.Count() == 0 || BadLines(q) != "")
 			return false;
 		if (FindActive(data, q.Id))
 			return false;
@@ -510,27 +430,72 @@ class QuestServer
 		return total;
 	}
 
-	protected void TakeItems(PlayerBase p, string cls, int need)
+	// Reserve from a shared inventory snapshot, matching derived classes before their bases.
+	protected bool PlanTurnIn(QuestDef q, array<EntityAI> items, map<ItemBase, int> reserved, array<int> progress = null)
 	{
-		int left = need;
-		array<EntityAI> items = Items(p);
-		foreach (EntityAI e : items)
+		array<ref QuestObjective> takes = new array<ref QuestObjective>();
+		map<QuestObjective, int> indices = new map<QuestObjective, int>();
+		for (int index = 0; index < q.Objectives.Count(); index++)
 		{
-			if (left <= 0)
-				break;
-			ItemBase ib = ItemBase.Cast(e);
-			if (!ib || ib.IsRuined() || !ib.IsKindOf(cls))
+			QuestObjective o = QuestObjective.Parse(q.Objectives[index]);
+			if (!o || o.Type != QuestObjType.ITEM || !o.Take)
 				continue;
-			int have = Amount(ib);
-			int take = Math.Min(left, have);
-			Magazine mag = Magazine.Cast(ib);
-			if (take < have && mag && mag.IsAmmoPile())
-				mag.ServerSetAmmoCount(have - take);
-			else if (take < have && ib.CanBeSplit())
-				ib.SetQuantity(have - take);
+			int at = takes.Count();
+			for (int i = 0; i < takes.Count(); i++)
+			{
+				if (o.Cls != takes[i].Cls && GetGame().IsKindOf(o.Cls, takes[i].Cls))
+				{
+					at = i;
+					break;
+				}
+			}
+			takes.InsertAt(o, at);
+			indices.Set(o, index);
+		}
+		bool enough = true;
+		foreach (QuestObjective take : takes)
+		{
+			int left = take.Need;
+			foreach (EntityAI entity : items)
+			{
+				ItemBase item = ItemBase.Cast(entity);
+				if (!item || item.IsRuined() || !item.IsKindOf(take.Cls))
+					continue;
+				int used = 0;
+				reserved.Find(item, used);
+				int amount = Math.Min(left, Amount(item) - used);
+				if (amount <= 0)
+					continue;
+				reserved.Set(item, used + amount);
+				left -= amount;
+				if (left == 0)
+					break;
+			}
+			if (progress)
+				progress[indices.Get(take)] = take.Need - left;
+			if (left > 0)
+				enough = false;
+		}
+		return enough;
+	}
+
+	protected void ConsumeTurnIn(array<EntityAI> items, map<ItemBase, int> reserved)
+	{
+		// In the reverse inventory order, children are consumed before their containers.
+		for (int i = items.Count() - 1; i >= 0; i--)
+		{
+			ItemBase item = ItemBase.Cast(items[i]);
+			int used;
+			if (!item || !reserved.Find(item, used))
+				continue;
+			int remaining = Amount(item) - used;
+			Magazine mag = Magazine.Cast(item);
+			if (remaining <= 0)
+				GetGame().ObjectDelete(item);
+			else if (mag && mag.IsAmmoPile())
+				mag.ServerSetAmmoCount(remaining);
 			else
-				GetGame().ObjectDelete(ib);
-			left -= take;
+				item.SetQuantity(remaining);
 		}
 	}
 
@@ -549,11 +514,13 @@ class QuestServer
 
 	protected bool AllMet(QuestDef q, QuestActive a)
 	{
+		if (q.Objectives.Count() == 0)
+			return false;
 		EnsureCounts(a, q.Objectives.Count());
 		for (int i = 0; i < q.Objectives.Count(); i++)
 		{
 			QuestObjective o = QuestObjective.Parse(q.Objectives[i]);
-			if (o && !Met(o, a.Count[i]))
+			if (!o || !Met(o, a.Count[i]))
 				return false;
 		}
 		return true;
@@ -571,6 +538,10 @@ class QuestServer
 			if (!q)
 				continue;
 			EnsureCounts(a, q.Objectives.Count());
+			array<int> turnInCounts = new array<int>();
+			turnInCounts.Resize(q.Objectives.Count());
+			map<ItemBase, int> reserved = new map<ItemBase, int>();
+			PlanTurnIn(q, items, reserved, turnInCounts);
 			bool changed = false;
 			for (int i = 0; i < q.Objectives.Count(); i++)
 			{
@@ -579,7 +550,9 @@ class QuestServer
 					continue;
 				if (o.Type == QuestObjType.ITEM)
 				{
-					int have = Math.Min(CountItems(p, items, o.Cls), o.Need);
+					int have = turnInCounts[i];
+					if (!o.Take)
+						have = Math.Min(CountItems(p, items, o.Cls), o.Need);
 					if (have != a.Count[i])
 					{
 						a.Count[i] = have;
@@ -972,8 +945,6 @@ class QuestServer
 		}
 		if (n.RepeatTalk && first && first.Answers.Count() > 0)
 			AddOption(options, "Поговорить ещё раз", QuestTalkKind.AGAIN, 0);
-		while (options.Count() > QUEST_MAX_ANSWERS - 1)
-			options.Remove(options.Count() - 1);
 		options.Insert(new QuestTalkOption("До встречи", QuestTalkKind.BYE, 0));
 		return options;
 	}
@@ -1040,8 +1011,6 @@ class QuestServer
 			ShowStart(p, sid, n, before + node.Text);
 			return;
 		}
-		while (options.Count() > QUEST_MAX_ANSWERS - 1)
-			options.Remove(options.Count() - 1);
 		options.Insert(new QuestTalkOption("До встречи", QuestTalkKind.BYE, 0));
 		Show(p, sid, n, before + node.Text, options);
 	}
@@ -1091,14 +1060,37 @@ class QuestServer
 		QuestTalkState st;
 		if (!m_Talks.Find(sid, st))
 			return;
+		st.Text = text;
+		st.AllOptions = options;
+		ShowPage(p, n, st, 0);
+	}
+
+	protected void ShowPage(PlayerBase p, QuestNpc n, QuestTalkState st, int page)
+	{
+		array<ref QuestTalkOption> options = st.AllOptions;
 		st.Options = options;
+		if (options.Count() > QUEST_MAX_ANSWERS)
+		{
+			// Reserve slots for the two navigation buttons and the final goodbye.
+			int pageSize = QUEST_MAX_ANSWERS - 3;
+			int count = options.Count() - 1;
+			int start = page * pageSize;
+			st.Options = new array<ref QuestTalkOption>();
+			for (int i = start; i < Math.Min(start + pageSize, count); i++)
+				st.Options.Insert(options[i]);
+			if (page > 0)
+				st.Options.Insert(new QuestTalkOption("Предыдущая страница", QuestTalkKind.PAGE, page - 1));
+			if (start + pageSize < count)
+				st.Options.Insert(new QuestTalkOption("Следующая страница", QuestTalkKind.PAGE, page + 1));
+			st.Options.Insert(options[count]);
+		}
 		ScriptRPC rpc = new ScriptRPC();
 		rpc.Write(QuestMsg.DIALOG);
 		rpc.Write(n.Id);
 		rpc.Write(n.Name);
-		QuestUtil.WriteText(rpc, text);
+		QuestUtil.WriteText(rpc, st.Text);
 		array<string> answers = new array<string>();
-		foreach (QuestTalkOption o : options)
+		foreach (QuestTalkOption o : st.Options)
 			answers.Insert(o.Text);
 		rpc.Write(answers);
 		rpc.Send(p, QUEST_RPC, true, p.GetIdentity());
@@ -1148,6 +1140,11 @@ class QuestServer
 			return;
 		}
 		QuestTalkOption op = st.Options[index];
+		if (op.Kind == QuestTalkKind.PAGE)
+		{
+			ShowPage(p, n, st, op.Arg);
+			return;
+		}
 		QuestDef q = FindQuest(op.Arg);
 		QuestPlayer data = Data(sid);
 
@@ -1217,9 +1214,15 @@ class QuestServer
 		{
 			UpdateProgress(p, sid);
 			QuestActive a = FindActive(data, q.Id);
-			if (a && AllMet(q, a))
+			if (a && a.Ready)
 			{
-				string info = Complete(p, sid, q, a);
+				string info;
+				string error;
+				if (!Complete(p, sid, q, a, info, error))
+				{
+					ShowStart(p, sid, n, error);
+					return;
+				}
 				string doneText = q.Done;
 				if (info != "")
 					doneText += "\n\n" + info;
@@ -1263,34 +1266,43 @@ class QuestServer
 		UpdateProgress(p, sid);
 	}
 
-	// takes the items, gives the rewards; returns the info rewards as text
-	protected string Complete(PlayerBase p, string sid, QuestDef q, QuestActive a)
+	// Prepare rewards before touching the inventory or recording completion.
+	protected bool Complete(PlayerBase p, string sid, QuestDef q, QuestActive a, out string info, out string error)
 	{
-		foreach (string objLine : q.Objectives)
+		array<EntityAI> items = Items(p);
+		map<ItemBase, int> reserved = new map<ItemBase, int>();
+		if (!PlanTurnIn(q, items, reserved))
 		{
-			QuestObjective o = QuestObjective.Parse(objLine);
-			if (o && o.Type == QuestObjType.ITEM && o.Take)
-				TakeItems(p, o.Cls, o.Need);
+			error = "Для сдачи задания не хватает предметов.";
+			return false;
 		}
-		string info = "";
+		array<EntityAI> rewards = new array<EntityAI>();
+		info = "";
 		foreach (string rewLine : q.Rewards)
 		{
 			QuestReward r = QuestReward.Parse(rewLine);
-			if (!r)
-				continue;
-			if (r.Type == QuestRewardType.ITEM)
-				GiveItem(p, r.Cls, r.Count);
-			else if (r.Type == QuestRewardType.INFO)
+			if (!r || (r.Type == QuestRewardType.ITEM && !PrepareReward(p, r, rewards)))
+			{
+				foreach (EntityAI reward : rewards)
+					GetGame().ObjectDelete(reward);
+				Print("[Quest] Could not prepare rewards for quest #" + q.Id + ": " + rewLine);
+				error = "Не удалось выдать награду. Задание остаётся активным. Сообщите администратору.";
+				return false;
+			}
+			if (r.Type == QuestRewardType.INFO)
 			{
 				if (info != "")
 					info += "\n";
 				info += r.Text;
 			}
 		}
+
+		ConsumeTurnIn(items, reserved);
+		foreach (EntityAI readyReward : rewards)
+			p.GetInventory().TakeEntityToInventory(InventoryMode.SERVER, FindInventoryLocationType.ATTACHMENT | FindInventoryLocationType.CARGO, readyReward);
+
 		QuestPlayer data = Data(sid);
-		int at = data.Active.Find(a);
-		if (at >= 0)
-			data.Active.Remove(at);
+		data.Active.Remove(data.Active.Find(a));
 		if (data.Done.Find(q.Id) < 0)
 			data.Done.Insert(q.Id);
 		MarkDirty(sid);
@@ -1298,40 +1310,44 @@ class QuestServer
 		Notify(p, "Задание выполнено", q.Title);
 		KpkDone(sid, q, info);
 		Print("[Quest] " + sid + " finished quest #" + q.Id + " «" + q.Title + "»");
-		return info;
+		return true;
 	}
 
-	protected void GiveItem(PlayerBase p, string cls, int count)
+	protected bool PrepareReward(PlayerBase p, QuestReward reward, array<EntityAI> prepared)
 	{
-		int left = count;
-		int guard = 0;
-		while (left > 0 && guard < 200)
+		int left = reward.Count;
+		while (left > 0)
 		{
-			guard++;
-			EntityAI e = p.GetInventory().CreateInInventory(cls);
-			if (!e)
-				e = EntityAI.Cast(GetGame().CreateObjectEx(cls, p.GetPosition(), ECE_PLACE_ON_SURFACE));
+			// Bound work per server tick. A failure rolls back the entire reward.
+			if (prepared.Count() >= 1000)
+				return false;
+			Object obj = GetGame().CreateObjectEx(reward.Cls, p.GetPosition(), ECE_PLACE_ON_SURFACE);
+			EntityAI e = EntityAI.Cast(obj);
 			if (!e)
 			{
-				Print("[Quest] !!! reward: no such class " + cls);
-				return;
+				if (obj)
+					GetGame().ObjectDelete(obj);
+				return false;
 			}
-			int took = 1;
+			prepared.Insert(e);
+			int units = 1;
 			Magazine mag = Magazine.Cast(e);
 			ItemBase ib = ItemBase.Cast(e);
 			if (mag && mag.IsAmmoPile())
 			{
-				took = Math.Min(left, mag.GetAmmoMax());
-				mag.ServerSetAmmoCount(took);
+				mag.ServerSetAmmoCount(Math.Min(left, mag.GetAmmoMax()));
+				units = mag.GetAmmoCount();
 			}
 			else if (ib && ib.CanBeSplit())
 			{
-				int maxQ = ib.GetQuantityMax();
-				took = Math.Min(left, Math.Max(1, maxQ));
-				ib.SetQuantity(took);
+				ib.SetQuantity(Math.Min(left, ib.GetQuantityMax()));
+				units = ib.GetQuantity();
 			}
-			left -= took;
+			if (units <= 0 || units > left)
+				return false;
+			left -= units;
 		}
+		return true;
 	}
 
 	// ================================================================= admin (the VPP window)
@@ -1465,26 +1481,32 @@ class QuestServer
 			int delNpc;
 			if (!ctx.Read(delNpc))
 				return;
-			foreach (QuestNpc gone : m_DB.Npcs)
-				DespawnNpc(gone.Id);
-			for (int ni = m_DB.Npcs.Count() - 1; ni >= 0; ni--)
-			{
-				if (m_DB.Npcs[ni].Id == delNpc)
-					m_DB.Npcs.Remove(ni);
-			}
-			// his quests: no quest giver; a conversation with him ends
+			QuestNpc removed = FindNpc(delNpc);
+			if (!removed)
+				return;
+			DespawnNpc(delNpc);
+			m_DB.Npcs.Remove(m_DB.Npcs.Find(removed));
 			foreach (QuestDef orphan : m_DB.Quests)
 			{
 				if (orphan.NpcId == delNpc)
 					orphan.NpcId = 0;
 			}
-			RenumberNpcs();
-			foreach (QuestNpc stay : m_DB.Npcs)
-				SpawnNpc(stay);
+			array<Man> players = new array<Man>();
+			GetGame().GetPlayers(players);
+			foreach (Man man : players)
+			{
+				PlayerBase online = PlayerBase.Cast(man);
+				if (!online || !online.GetIdentity())
+					continue;
+				string sid = online.GetIdentity().GetPlainId();
+				QuestTalkState talk;
+				if (m_Talks.Find(sid, talk) && talk.NpcId == delNpc)
+					CloseTalk(online, sid);
+			}
 			SaveDB();
 			BroadcastNpcs();
 			SendAdminData(p);
-			AdminMsg(p, "Квестовик #" + delNpc + " удалён, остальные перенумерованы (его задания остались без квестовика)");
+			AdminMsg(p, "Квестовик #" + delNpc + " удалён. Его задания остались без квестовика");
 			return;
 		}
 
@@ -1493,6 +1515,12 @@ class QuestServer
 			QuestDef gotQ = QuestUtil.ReadQuest(ctx);
 			if (!gotQ)
 				return;
+			string bad = BadLines(gotQ);
+			if (bad != "")
+			{
+				AdminMsg(p, "Задание не сохранено. Исправьте строки:" + bad);
+				return;
+			}
 			QuestDef quest = FindQuest(gotQ.Id);
 			if (!quest)
 			{
@@ -1512,11 +1540,7 @@ class QuestServer
 				quest.Requires = 0;
 			SaveDB();
 			SendAdminData(p);
-			string bad = BadLines(quest);
-			if (bad != "")
-				AdminMsg(p, "Задание #" + quest.Id + " сохранено, но не прочитаны строки:" + bad);
-			else
-				AdminMsg(p, "Задание #" + quest.Id + " «" + quest.Title + "» сохранено");
+			AdminMsg(p, "Задание #" + quest.Id + " «" + quest.Title + "» сохранено");
 			return;
 		}
 
